@@ -1,0 +1,187 @@
+/* Scroll-driven 3D Cinematic Stage (Acts 1–4) */
+.loom-cinema {
+  --color-ink-deep: #141416;
+  --color-beige: #D8C3A5;
+  position: relative;
+  height: 520vh;
+  background-color: var(--color-ink-deep);
+  color: var(--color-paper);
+}
+
+.loom-cinema__sticky {
+  position: sticky;
+  top: var(--nav-height);
+  height: calc(100vh - var(--nav-height));
+  height: calc(100svh - var(--nav-height));
+  width: 100%;
+  overflow: hidden;
+}
+
+.loom-cinema__canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* Subtle cinematic vignette so typography reads with razor clarity */
+.loom-cinema__vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 50% 50%, rgba(20, 20, 22, 0.08) 0%, rgba(20, 20, 22, 0.72) 100%),
+    linear-gradient(
+      to bottom,
+      rgba(20, 20, 22, 0.45) 0%,
+      transparent 22%,
+      transparent 78%,
+      rgba(20, 20, 22, 0.65) 100%
+    );
+}
+
+/* Storyboard Text Overlay Layer */
+.loom-beats {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 24px 68px;
+}
+
+.loom-beat {
+  position: absolute;
+  width: min(100%, 860px);
+  padding-inline: 20px;
+  text-align: center;
+  opacity: 0;
+  transform: translate3d(0, 28px, 0);
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.loom-beat--brand {
+  top: auto;
+  bottom: 10vh;
+}
+
+.loom-beat__eyebrow {
+  margin: 0 0 14px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--color-beige);
+}
+
+.loom-beat__title {
+  margin: 0 auto 16px;
+  font-size: clamp(2.1rem, 5.6vw, 4.75rem);
+  font-weight: 800;
+  line-height: 1.06;
+  letter-spacing: -0.03em;
+  color: var(--color-paper);
+  text-shadow: 0 10px 36px rgba(0, 0, 0, 0.55);
+}
+
+.loom-beat__title em {
+  font-style: normal;
+  color: var(--color-beige);
+}
+
+.loom-beat__sub {
+  margin: 0 auto;
+  max-width: 54ch;
+  font-size: clamp(0.95rem, 1.5vw, 1.125rem);
+  font-weight: 400;
+  color: var(--color-paper-muted);
+}
+
+.loom-beat__cta-wrap {
+  margin-top: 24px;
+}
+
+/* Cinematic HUD: Chapter Progress Rail + Scroll Cue */
+.loom-hud {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 24px;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.loom-hud__inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.loom-hud__chapter {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--color-paper-muted);
+}
+
+.loom-hud__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 1px;
+  background: var(--color-teal);
+}
+
+.loom-hud__progress {
+  flex: 0 1 180px;
+  height: 2px;
+  background: rgba(243, 240, 233, 0.18);
+  overflow: hidden;
+}
+
+.loom-hud__progress-fill {
+  width: 100%;
+  height: 100%;
+  background: var(--color-teal);
+  transform-origin: left center;
+  transform: scaleX(0);
+}
+
+.loom-hud__cue {
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--color-paper-muted);
+  transition: opacity 0.3s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loom-cinema {
+    height: calc(100vh - var(--nav-height));
+    height: calc(100svh - var(--nav-height));
+  }
+
+  .loom-beat {
+    display: none;
+  }
+
+  .loom-beat--brand {
+    display: block;
+    opacity: 1 !important;
+    transform: none !important;
+    pointer-events: auto !important;
+  }
+
+  .loom-hud__cue {
+    display: none;
+  }
+}

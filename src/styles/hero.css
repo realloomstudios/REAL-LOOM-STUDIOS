@@ -1,0 +1,114 @@
+/* Hero */
+.hero {
+  min-height: calc(100svh - var(--nav-height));
+  display: flex;
+  align-items: center;
+  padding-block: var(--space-12) var(--space-16);
+}
+
+.hero__grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-12);
+  align-items: center;
+}
+
+@media (min-width: 1024px) {
+  .hero__grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  }
+}
+
+.hero__content {
+  position: relative;
+  z-index: 3;
+  text-align: left;
+}
+
+.hero__title {
+  margin: 0 0 var(--space-4);
+  font-size: clamp(2.5rem, 6vw, 4.25rem);
+  font-weight: 800;
+  line-height: 1.04;
+  letter-spacing: -0.03em;
+  text-transform: uppercase;
+}
+
+.hero__tagline {
+  margin: 0 0 var(--space-8);
+  font-size: clamp(1.125rem, 2.2vw, 1.375rem);
+  font-weight: 500;
+  color: var(--color-charcoal);
+  max-width: 34ch;
+}
+
+.hero__scene {
+  position: relative;
+  width: 100%;
+  min-height: 280px;
+  perspective: 1100px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+@media (min-width: 768px) {
+  .hero__scene {
+    min-height: 380px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .hero__scene {
+    min-height: 440px;
+  }
+}
+
+.hero__cluster {
+  position: relative;
+  width: 100%;
+  max-width: 520px;
+  height: 260px;
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+
+@media (min-width: 768px) {
+  .hero__cluster {
+    height: 350px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .hero__cluster {
+    height: 400px;
+  }
+}
+
+.hero__screen-slot {
+  position: absolute;
+  width: 66%;
+  transform-style: preserve-3d;
+  will-change: transform, opacity;
+}
+
+.hero__screen-slot--0 {
+  top: 4%;
+  left: 2%;
+  z-index: 3;
+  transform: translate3d(0, 0, 48px) rotateY(-14deg) rotateX(6deg);
+}
+
+.hero__screen-slot--1 {
+  top: 24%;
+  left: 18%;
+  z-index: 2;
+  transform: translate3d(0, 0, 0) rotateY(-12deg) rotateX(4deg);
+}
+
+.hero__screen-slot--2 {
+  top: 44%;
+  left: 33%;
+  z-index: 1;
+  transform: translate3d(0, 0, -48px) rotateY(-10deg) rotateX(2deg);
+}

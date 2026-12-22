@@ -1,0 +1,95 @@
+/* Screen Frame */
+.screen-frame {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  width: 100%;
+  border-radius: var(--radius-sm);
+  border: 2px solid var(--color-charcoal);
+  background-color: var(--color-ink);
+  color: var(--color-paper);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transform-style: preserve-3d;
+  backface-visibility: hidden;
+  box-shadow: 0 22px 44px rgba(31, 31, 33, 0.24);
+}
+
+.screen-frame--on-dark {
+  border-color: rgba(243, 240, 233, 0.28);
+  background-color: var(--color-ink-surface);
+  box-shadow: 0 28px 56px rgba(0, 0, 0, 0.48);
+}
+
+.screen-frame__chrome {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--color-border-dark);
+  background-color: rgba(243, 240, 233, 0.04);
+}
+
+.screen-frame__dots {
+  display: flex;
+  gap: 6px;
+}
+
+.screen-frame__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 1px;
+  background-color: rgba(243, 240, 233, 0.28);
+}
+
+.screen-frame__dot--accent {
+  background-color: var(--color-teal);
+}
+
+.screen-frame__index {
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--color-paper-muted);
+}
+
+.screen-frame__viewport {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+  background-image:
+    linear-gradient(to right, rgba(243, 240, 233, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(243, 240, 233, 0.05) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+.screen-frame__corners {
+  position: absolute;
+  inset: var(--space-3);
+  pointer-events: none;
+  border: 1px dashed rgba(22, 171, 164, 0.45);
+  border-radius: var(--radius-xs);
+}
+
+.screen-frame__label {
+  position: relative;
+  z-index: 1;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  text-align: center;
+}
+
+.screen-frame__sublabel {
+  position: relative;
+  z-index: 1;
+  margin-top: var(--space-1);
+  font-size: 0.75rem;
+  color: var(--color-teal);
+  font-weight: 500;
+}

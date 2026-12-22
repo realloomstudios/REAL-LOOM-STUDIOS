@@ -1,0 +1,119 @@
+/* Team */
+.team-section {
+  padding-block: var(--space-20);
+}
+
+.team-section__header {
+  margin-bottom: var(--space-12);
+  max-width: 54ch;
+}
+
+.team-section__intro {
+  margin: 0;
+  color: var(--color-charcoal);
+}
+
+.team-arc {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-6);
+  perspective: 1200px;
+}
+
+@media (min-width: 768px) {
+  .team-arc {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.team-arc__slot {
+  transform-style: preserve-3d;
+}
+
+@media (min-width: 1024px) {
+  .team-arc__slot--0 {
+    transform: translateY(14px) rotateY(7deg);
+  }
+
+  .team-arc__slot--1 {
+    transform: translateY(0) translateZ(18px);
+  }
+
+  .team-arc__slot--2 {
+    transform: translateY(14px) rotateY(-7deg);
+  }
+}
+
+.creator-card {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: var(--space-6);
+  background-color: var(--color-paper-surface);
+  border: 2px solid var(--color-border-light);
+  border-radius: var(--radius-sm);
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .creator-card:active {
+    transform: scale(0.98);
+  }
+}
+
+.creator-card__avatar {
+  width: 64px;
+  height: 64px;
+  margin-bottom: var(--space-5);
+  border-radius: var(--radius-xs);
+  border: 2px solid var(--color-charcoal);
+  background-color: var(--color-ink);
+  color: var(--color-paper);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.125rem;
+  font-weight: 800;
+  position: relative;
+}
+
+.creator-card__avatar::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  width: 14px;
+  height: 14px;
+  background-color: var(--color-teal);
+}
+
+.creator-card__name {
+  margin: 0 0 var(--space-1);
+  font-size: 1.25rem;
+  font-weight: 800;
+}
+
+.creator-card__role {
+  margin: 0 0 var(--space-4);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-charcoal);
+}
+
+.creator-card__bio {
+  margin: 0;
+  font-size: 0.9375rem;
+  color: var(--color-ink-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .team-arc__slot--0,
+  .team-arc__slot--1,
+  .team-arc__slot--2 {
+    transform: none;
+  }
+}
