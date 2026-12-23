@@ -83,37 +83,37 @@ interface MorphPiece {
 // Scroll progress anchors for each clickable pagination dot
 const BEAT_SCROLL_STOPS = [0.0, 0.38, 0.65, 0.96] as const;
 
-// Exact 24 bars of the REAL LOOM woven mark — 1-to-1 bijection with 6 cube faces × 4 quadrants = 24 tiles
+// Exact 24 non-overlapping bars of the REAL LOOM woven mark (all flush on z = 0 so top/bottom edges align cleanly in perspective)
 const EMBLEM_3D_BARS: readonly EmblemBar[] = [
-  // Outer left corner brackets & center notch
+  // Outer left corner brackets (non-overlapping L-splits) & center notch
   [12, 4, 14, 10, 0.0, false],
-  [12, 4, 8, 28, 0.0, false],
+  [12, 14, 8, 18, 0.0, false],
   [12, 48, 8, 7, 0.0, false],
-  [12, 69, 8, 27, 0.0, false],
+  [12, 69, 8, 17, 0.0, false],
   [12, 86, 14, 10, 0.0, false],
   // Inner vertical charcoal strands
-  [30, 4, 10, 28, -0.02, false],
-  [30, 48, 10, 48, -0.02, false],
-  [44, 4, 4, 10, -0.04, false],
-  [44, 86, 4, 10, -0.04, false],
-  [52, 4, 10, 28, -0.02, false],
-  [52, 48, 10, 7, -0.02, false],
-  [52, 69, 10, 27, -0.02, false],
-  [66, 86, 4, 10, -0.04, false],
-  // Outer right corner brackets & center notch
+  [30, 4, 10, 28, 0.0, false],
+  [30, 48, 10, 48, 0.0, false],
+  [44, 4, 4, 10, 0.0, false],
+  [44, 86, 4, 10, 0.0, false],
+  [52, 4, 10, 28, 0.0, false],
+  [52, 48, 10, 7, 0.0, false],
+  [52, 69, 10, 27, 0.0, false],
+  [66, 86, 4, 10, 0.0, false],
+  // Outer right corner brackets (non-overlapping L-splits) & center notch
   [84, 4, 14, 10, 0.0, false],
-  [90, 4, 8, 28, 0.0, false],
+  [90, 14, 8, 18, 0.0, false],
   [90, 48, 8, 7, 0.0, false],
-  [90, 69, 8, 27, 0.0, false],
+  [90, 69, 8, 17, 0.0, false],
   [84, 86, 14, 10, 0.0, false],
-  // Horizontal charcoal weave segments (depth-layered)
-  [4, 58, 22, 9, 0.06, false],
-  [44, 58, 25, 9, 0.06, false],
-  [85, 58, 15, 9, 0.06, false],
-  // Signature extruded teal horizontal & continuous vertical strands
-  [4, 36, 65, 9, 0.14, true],
-  [85, 36, 15, 9, 0.14, true],
-  [72, 4, 10, 92, 0.22, true],
+  // Horizontal charcoal weave segments
+  [4, 58, 22, 9, 0.0, false],
+  [44, 58, 25, 9, 0.0, false],
+  [85, 58, 15, 9, 0.0, false],
+  // Signature extruded teal horizontal & continuous vertical strands (exact same Z-plane for flush top/bottom alignment)
+  [4, 36, 65, 9, 0.0, true],
+  [85, 36, 15, 9, 0.0, true],
+  [72, 4, 10, 92, 0.0, true],
 ];
 
 const SIDE_FACES: readonly FaceConfig[] = [
@@ -185,6 +185,8 @@ const WAVE_VERTEX_SHADER = /* glsl */ `
 `;
 
 const WAVE_FRAGMENT_SHADER = /* glsl */ `
+  uniform float uOpacityScale;
+
   varying vec3 vColor;
   varying float vAlpha;
 
@@ -193,7 +195,7 @@ const WAVE_FRAGMENT_SHADER = /* glsl */ `
     float d2 = dot(c, c);
     if (d2 > 0.25) discard;
     float soft = exp(-d2 * 16.0);
-    gl_FragColor = vec4(vColor, soft * vAlpha);
+    gl_FragColor = vec4(vColor, soft * vAlpha * uOpacityScale);
   }
 `;
 
@@ -866,20 +868,20 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   camera.position.set(0, 0.35, isMobile ? 8.2 : 8.1);
   camera.lookAt(0, -0.32, 0);
 
-  // Studio lights
-  const ambientLight = new THREE.AmbientLight(0xffffff, 0.85);
-  scene.add(ambientLight);
+  // Balanced neutral studio lighting (even charcoal tone across top & bottom, zero cyan stain on charcoal bars)
+  const hemiLight = new THREE.HemisphereLight(0xf3f0e9, 0x2e3036, 1.15);
+  scene.add(hemiLight);
 
-  const keyLight = new THREE.DirectionalLight(0xf3f0e9, 1.45);
-  keyLight.position.set(4.5, 6.5, 7.0);
+  const keyLight = new THREE.DirectionalLight(0xf3f0e9, 1.55);
+  keyLight.position.set(4.5, 6.0, 8.5);
   scene.add(keyLight);
 
-  const tealRimLight = new THREE.PointLight(0x16aba4, 16, 18, 1.4);
-  tealRimLight.position.set(-4.2, 2.2, 4.5);
-  scene.add(tealRimLight);
+  const fillLight = new THREE.DirectionalLight(0xeae6dc, 0.95);
+  fillLight.position.set(-5.0, -3.0, 7.5);
+  scene.add(fillLight);
 
-  const beigeRimLight = new THREE.PointLight(0xd8c3a5, 10, 18, 1.5);
-  beigeRimLight.position.set(4.4, -1.2, 4.2);
+  const beigeRimLight = new THREE.PointLight(0xd8c3a5, 7, 20, 1.5);
+  beigeRimLight.position.set(4.2, -1.0, 4.5);
   scene.add(beigeRimLight);
 
   // 1. Subtle Undulating Particle-Mesh Wave Ribbon in Background
@@ -920,6 +922,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   const waveUniforms = {
     uTime: { value: 0 },
     uPixelRatio: { value: pixelRatio },
+    uOpacityScale: { value: 1.0 },
   };
   const wavePoints = new THREE.Points(
     waveGeo,
@@ -1014,21 +1017,21 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     '1-1': createQuadrantPlaneGeometry(1, 1),
   };
 
-  // Sculpted 3D REAL LOOM bar materials (exact dark-charcoal & bright extruded teal from reference)
+  // Sculpted 3D REAL LOOM bar materials (uniform brand charcoal #36373A & clean extruded teal #16ABA4)
   const matCharcoal3D = new THREE.MeshStandardMaterial({
-    color: 0x26282c,
-    emissive: 0x0b0c0f,
-    emissiveIntensity: 0.35,
-    metalness: 0.62,
-    roughness: 0.3,
+    color: 0x36373a,
+    emissive: 0x141518,
+    emissiveIntensity: 0.4,
+    metalness: 0.34,
+    roughness: 0.42,
   });
 
   const matTeal3D = new THREE.MeshStandardMaterial({
     color: 0x16aba4,
     emissive: 0x16aba4,
-    emissiveIntensity: 0.38,
-    metalness: 0.24,
-    roughness: 0.26,
+    emissiveIntensity: 0.34,
+    metalness: 0.22,
+    roughness: 0.28,
   });
 
   const tileSlots = buildCubeTileSlots(cubeSize, tileThickness);
@@ -1036,7 +1039,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
 
   const pieces: MorphPiece[] = pairedPieces.map(({ tile, bar }, idx) => {
     const [x, y, w, h, zOff, isTeal] = bar;
-    const depth = isTeal ? 0.24 : 0.18;
+    const depth = 0.22;
     const faceTex = orderedFaces[tile.faceIndex].texture;
     const quadGeo = quadrantGeos[`${tile.col}-${tile.row}`];
 
@@ -1379,11 +1382,11 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
       }
     }
 
-    // Ambient rim light motion
-    tealRimLight.position.x = -3.8 + Math.sin(elapsed * 0.7) * 1.4;
+    // Ambient rim light motion & gentle wave softening during Act 4 logo lock-in
     beigeRimLight.position.y = -1.0 + Math.cos(elapsed * 0.6) * 1.0;
 
     waveUniforms.uTime.value = elapsed;
+    waveUniforms.uOpacityScale.value = 1 - smoothstep(0.76, 0.92, p) * 0.72;
 
     updateBeatsUI(p);
     renderer.render(scene, camera);
