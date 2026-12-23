@@ -6,32 +6,16 @@ gsap.registerPlugin(ScrollTrigger);
 
 export interface LoomCinemaElements {
   readonly section: HTMLElement;
-  readonly sticky: HTMLElement;
+  readonly stage: HTMLElement;
   readonly canvas: HTMLCanvasElement;
   readonly beats: readonly [HTMLElement, HTMLElement, HTMLElement, HTMLElement];
-  readonly hudLabel: HTMLElement;
-  readonly hudFill: HTMLElement;
-  readonly hudCue: HTMLElement;
+  readonly skipButton: HTMLButtonElement;
+  readonly onActiveBeatChange: (beatIndex: number) => void;
 }
 
 export interface LoomCinemaController {
+  readonly goToBeat: (beatIndex: number) => void;
   readonly destroy: () => void;
-}
-
-interface ThreadEntry {
-  readonly curve: THREE.CatmullRomCurve3;
-  readonly tubeGeo: THREE.TubeGeometry;
-  readonly tubeMat: THREE.MeshStandardMaterial;
-  readonly totalIndices: number;
-  readonly packet: THREE.Mesh;
-  readonly offset: number;
-  readonly speed: number;
-  readonly baseOpacity: number;
-}
-
-interface ModulePlaneEntry {
-  readonly group: THREE.Group;
-  readonly baseY: number;
 }
 
 interface LogoPieceEntry {
@@ -46,8 +30,19 @@ interface StoryBeat {
   readonly peakIn: number;
   readonly peakOut: number;
   readonly end: number;
-  readonly label: string;
-  readonly interactive?: boolean;
+}
+
+interface OrbitRingEntry {
+  readonly line: THREE.LineLoop;
+  readonly material: THREE.LineBasicMaterial;
+  readonly bead: THREE.Mesh;
+  readonly radiusX: number;
+  readonly radiusY: number;
+  readonly tiltX: number;
+  readonly tiltY: number;
+  readonly tiltZ: number;
+  readonly speed: number;
+  readonly phase: number;
 }
 
 type EmblemBar = readonly [
@@ -58,6 +53,9 @@ type EmblemBar = readonly [
   zOffset: number,
   isTeal: boolean,
 ];
+
+// Scroll progress anchor for each clickable pagination dot (centered in each act's plateau)
+const BEAT_SCROLL_STOPS = [0.0, 0.38, 0.65, 0.96] as const;
 
 // Exact geometric bars mapped from the 100x100 REAL LOOM woven mark
 const EMBLEM_BARS: readonly EmblemBar[] = [
@@ -92,18 +90,150 @@ const EMBLEM_BARS: readonly EmblemBar[] = [
   [72, 4, 10, 92, 0.18, true],
 ];
 
-interface ModuleConfig {
-  readonly pos: readonly [number, number, number];
-  readonly rot: readonly [number, number, number];
-  readonly w: number;
-  readonly h: number;
-}
+// Silky Particle Sphere Shader: morphs Cloud -> Fibonacci Woven Orb -> Ambient Emblem Halo
+const PARTICLE_VERTEX_SHADER = /* glsl */ `
+  attribute vec3 aSpherePos;
+  attribute vec3 aHaloPos;
+  attribute vec3 aColor;
+  attribute float aSize;
+  attribute float aSeed;
 
-const MODULE_CONFIGS: readonly ModuleConfig[] = [
-  { pos: [-2.6, 0.9, 0.9], rot: [0.1, 0.55, 0], w: 1.45, h: 0.92 },
-  { pos: [2.7, -0.45, 0.75], rot: [-0.08, -0.62, 0], w: 1.55, h: 0.98 },
-  { pos: [0.2, 2.25, -1.1], rot: [0.35, 0.12, 0], w: 1.4, h: 0.85 },
-];
+  uniform float uTime;
+  uniform float uPixelRatio;
+  uniform float uOrbBlend;
+  uniform float uTension;
+  uniform float uHaloBlend;
+
+  varying vec3 vColor;
+  varying float vAlpha;
+
+  void main() {
+    // 1. Loose airy cloud -> tightly woven Fibonacci holographic sphere
+    vec3 basePos = mix(position, aSpherePos, uOrbBlend);
+
+    // Subtle woven harmonic wave across the sphere surface during Acts 2-3
+    float wave =
+      sin(basePos.y * 3.8 + uTime * 0.95 + aSeed * 6.2831) * 0.065 +
+      cos(basePos.x * 3.2 - uTime * 0.72 + aSeed * 3.1415) * 0.045;
+    float radialBreath = (1.0 - uOrbBlend * 0.55) * 0.14 + uTension * 0.05;
+    vec3 dir = normalize(basePos + vec3(0.0001));
+    basePos += dir * wave * (0.45 + radialBreath * 4.0);
+
+    // Gentle orbital drift in cloud state
+    float driftAngle = uTime * (0.08 + aSeed * 0.06) * (1.0 - uOrbBlend * 0.6);
+    float s = sin(driftAngle);
+    float c = cos(driftAngle);
+    basePos.xz = mat2(c, -s, s, c) * basePos.xz;
+
+    // 2. Exhale gracefully into a soft outer halo during Act 4 emblem lock-in
+    vec3 finalPos = mix(basePos, aHaloPos, uHaloBlend);
+
+    vec4 mvPosition = modelViewMatrix * vec4(finalPos, 1.0);
+    gl_Position = projectionMatrix * mvPosition;
+
+    float twinkle = 0.7 + 0.3 * sin(uTime * (1.4 + aSeed * 1.8) + aSeed * 12.566);
+    float depthFade = clamp(10.5 / max(1.0, -mvPosition.z), 0.55, 1.45);
+    gl_PointSize = aSize * uPixelRatio * depthFade * mix(1.0, 0.82, uHaloBlend);
+
+    // Slightly soften halo dust so the metallic REAL LOOM emblem stays razor crisp
+    vColor = aColor;
+    vAlpha = twinkle * mix(0.88, 0.34, uHaloBlend);
+  }
+`;
+
+const PARTICLE_FRAGMENT_SHADER = /* glsl */ `
+  varying vec3 vColor;
+  varying float vAlpha;
+
+  void main() {
+    vec2 centered = gl_PointCoord - vec2(0.5);
+    float distSq = dot(centered, centered);
+    if (distSq > 0.25) discard;
+
+    // Soft glowing pinpoint core with airy Gaussian falloff
+    float glow = exp(-distSq * 22.0) + exp(-distSq * 7.5) * 0.42;
+    gl_FragColor = vec4(vColor * 1.15, clamp(glow, 0.0, 1.0) * vAlpha);
+  }
+`;
+
+// Silky Volumetric Fresnel Wisp Shell Shader (PYTIA-inspired translucent luminous ribbons)
+const WISP_VERTEX_SHADER = /* glsl */ `
+  uniform float uTime;
+  uniform float uFlowSpeed;
+  uniform float uWaveAmp;
+  uniform float uTension;
+
+  varying vec3 vNormalWorld;
+  varying vec3 vViewDir;
+  varying vec3 vLocalPos;
+  varying float vWave;
+
+  void main() {
+    vLocalPos = position;
+    float t = uTime * uFlowSpeed;
+
+    // Smooth layered silk undulations hugging the orb surface
+    float w1 = sin(position.y * 2.9 + position.x * 1.7 + t);
+    float w2 = cos(position.z * 3.1 - position.y * 2.1 + t * 0.85);
+    float w3 = sin((position.x - position.z) * 4.2 + t * 1.25);
+    float disp = (w1 * 0.5 + w2 * 0.35 + w3 * 0.15) * uWaveAmp;
+
+    // Add subtle woven longitude/latitude micro-tension in Act 3
+    float weaveRipple = sin(position.x * 10.0) * sin(position.y * 10.0) * 0.025 * uTension;
+    vec3 displaced = position + normal * (disp + weaveRipple);
+    vWave = w1 * 0.5 + w2 * 0.5;
+
+    vec4 worldPos = modelMatrix * vec4(displaced, 1.0);
+    vNormalWorld = normalize(mat3(modelMatrix) * normal);
+    vViewDir = normalize(cameraPosition - worldPos.xyz);
+
+    gl_Position = projectionMatrix * viewMatrix * worldPos;
+  }
+`;
+
+const WISP_FRAGMENT_SHADER = /* glsl */ `
+  uniform float uTime;
+  uniform float uOpacity;
+  uniform float uTension;
+  uniform float uPhaseOffset;
+  uniform vec3 uColorDeep;
+  uniform vec3 uColorTeal;
+  uniform vec3 uColorAqua;
+  uniform vec3 uColorBeige;
+
+  varying vec3 vNormalWorld;
+  varying vec3 vViewDir;
+  varying vec3 vLocalPos;
+  varying float vWave;
+
+  void main() {
+    float ndotv = abs(dot(normalize(vNormalWorld), normalize(vViewDir)));
+    float fresnel = pow(1.0 - ndotv, 2.35);
+
+    // Flowing translucent silk ribbon streams wrapping the sphere
+    vec3 p = normalize(vLocalPos);
+    float t = uTime * 0.55 + uPhaseOffset;
+    float swirlA = sin(p.y * 7.5 + sin(p.x * 4.2 + t) * 2.4 - t * 1.1);
+    float swirlB = cos(p.x * 6.0 - cos(p.z * 4.8 - t * 0.8) * 2.2 + t * 0.9);
+    float ribbon = smoothstep(0.08, 0.95, abs(swirlA * 0.6 + swirlB * 0.4));
+    float fineStrands = pow(0.5 + 0.5 * sin(p.y * 22.0 + p.x * 14.0 + t * 1.6), 4.0);
+
+    // Woven orthogonal filigree fades in gently during Act 3
+    float weaveX = pow(0.5 + 0.5 * cos(p.x * 26.0 + t * 0.35), 8.0);
+    float weaveY = pow(0.5 + 0.5 * cos(p.y * 26.0 - t * 0.35), 8.0);
+    float weaveGrid = (weaveX + weaveY) * 0.42 * uTension;
+
+    float intensity = fresnel * (0.58 + ribbon * 0.72) + fineStrands * fresnel * 0.55 + weaveGrid * (0.28 + fresnel * 0.72);
+
+    vec3 col = mix(uColorDeep, uColorTeal, smoothstep(0.15, 0.75, ribbon + fresnel * 0.35));
+    col = mix(col, uColorAqua, smoothstep(0.58, 1.0, fresnel + fineStrands * 0.4));
+    col = mix(col, uColorBeige, clamp((vWave * 0.5 + 0.5) * 0.28 * fresnel + weaveGrid * 0.35, 0.0, 0.42));
+
+    float alpha = clamp(intensity, 0.0, 1.0) * uOpacity;
+    if (alpha < 0.004) discard;
+    gl_FragColor = vec4(col, alpha);
+  }
+`;
 
 function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value));
@@ -113,22 +243,6 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   if (edge0 === edge1) return x < edge0 ? 0 : 1;
   const t = clamp01((x - edge0) / (edge1 - edge0));
   return t * t * (3 - 2 * t);
-}
-
-function createGlowSpriteTexture(): THREE.CanvasTexture | null {
-  const c = document.createElement('canvas');
-  c.width = 64;
-  c.height = 64;
-  const ctx = c.getContext('2d');
-  if (!ctx) return null;
-
-  const grad = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
-  grad.addColorStop(0, 'rgba(255,255,255,1)');
-  grad.addColorStop(0.3, 'rgba(255,255,255,0.65)');
-  grad.addColorStop(1, 'rgba(255,255,255,0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 64, 64);
-  return new THREE.CanvasTexture(c);
 }
 
 function getNavHeight(): number {
@@ -153,9 +267,6 @@ function disposeObjectResources(root: THREE.Object3D): void {
       mats.forEach((mat) => {
         if (mat instanceof THREE.Material && !disposedMaterials.has(mat)) {
           disposedMaterials.add(mat);
-          if ('map' in mat && mat.map instanceof THREE.Texture) {
-            mat.map.dispose();
-          }
           mat.dispose();
         }
       });
@@ -164,57 +275,27 @@ function disposeObjectResources(root: THREE.Object3D): void {
 }
 
 export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaController {
-  const { section, sticky, canvas, beats: beatEls, hudLabel, hudFill, hudCue } = elements;
+  const { section, stage, canvas, beats: beatEls, skipButton, onActiveBeatChange } = elements;
 
   const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const isMobile = window.matchMedia('(max-width: 767px)').matches;
 
   const beats: readonly StoryBeat[] = [
-    {
-      el: beatEls[0],
-      start: -0.01,
-      peakIn: 0.0,
-      peakOut: 0.16,
-      end: 0.23,
-      label: '01 / The Beginning',
-    },
-    {
-      el: beatEls[1],
-      start: 0.23,
-      peakIn: 0.29,
-      peakOut: 0.42,
-      end: 0.48,
-      label: '02 / The Connection',
-    },
-    {
-      el: beatEls[2],
-      start: 0.48,
-      peakIn: 0.54,
-      peakOut: 0.67,
-      end: 0.73,
-      label: '03 / Digital Formation',
-    },
-    {
-      el: beatEls[3],
-      start: 0.74,
-      peakIn: 0.82,
-      peakOut: 0.98,
-      end: 1.05,
-      label: '04 / REAL LOOM',
-      interactive: true,
-    },
+    { el: beatEls[0], start: -0.02, peakIn: 0.0, peakOut: 0.19, end: 0.26 },
+    { el: beatEls[1], start: 0.24, peakIn: 0.31, peakOut: 0.46, end: 0.53 },
+    { el: beatEls[2], start: 0.51, peakIn: 0.58, peakOut: 0.72, end: 0.79 },
+    { el: beatEls[3], start: 0.77, peakIn: 0.85, peakOut: 1.02, end: 1.08 },
   ];
 
+  let lastNotifiedBeat = prefersReducedMotion ? 3 : 0;
+
   const updateBeatsUI = (p: number): void => {
-    if (prefersReducedMotion) {
-      hudLabel.textContent = beats[3].label;
-      hudFill.style.transform = 'scaleX(1)';
-      return;
-    }
+    if (prefersReducedMotion) return;
 
-    let currentChapter = beats[0].label;
+    let dominantBeat = 0;
+    let maxAlpha = -1;
 
-    beats.forEach((b) => {
+    beats.forEach((b, idx) => {
       let alpha = 0;
       if (p >= b.start && p <= b.end) {
         if (p < b.peakIn) {
@@ -224,19 +305,41 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
         } else {
           alpha = 1 - smoothstep(b.peakOut, b.end, p);
         }
-        if (alpha > 0.35) currentChapter = b.label;
       }
-      const yOffset = p < b.peakIn ? (1 - alpha) * 26 : -(1 - alpha) * 18;
+
+      if (alpha > maxAlpha) {
+        maxAlpha = alpha;
+        dominantBeat = idx;
+      }
+
+      const yOffset = p < b.peakIn ? (1 - alpha) * 20 : -(1 - alpha) * 14;
       b.el.style.opacity = alpha.toFixed(3);
       b.el.style.transform = `translate3d(0, ${yOffset.toFixed(1)}px, 0)`;
-      if (b.interactive) {
-        b.el.style.pointerEvents = alpha > 0.4 ? 'auto' : 'none';
-      }
+      b.el.style.pointerEvents = alpha > 0.45 ? 'auto' : 'none';
+      b.el.setAttribute('aria-hidden', alpha < 0.2 ? 'true' : 'false');
     });
 
-    hudLabel.textContent = currentChapter;
-    hudFill.style.transform = `scaleX(${p.toFixed(4)})`;
-    hudCue.style.opacity = p > 0.08 ? '0' : '1';
+    if (dominantBeat !== lastNotifiedBeat) {
+      lastNotifiedBeat = dominantBeat;
+      onActiveBeatChange(dominantBeat);
+    }
+
+    // Quietly fade the Skip cue once the finale arrives
+    const skipAlpha = 1 - smoothstep(0.76, 0.88, p);
+    skipButton.style.opacity = skipAlpha.toFixed(3);
+    skipButton.style.pointerEvents = skipAlpha > 0.15 ? 'auto' : 'none';
+  };
+
+  const goToBeat = (beatIndex: number): void => {
+    const stop = BEAT_SCROLL_STOPS[beatIndex];
+    if (stop === undefined) return;
+    const navH = getNavHeight();
+    const sectionTop = section.getBoundingClientRect().top + window.scrollY - navH;
+    const scrollable = Math.max(0, section.offsetHeight - window.innerHeight + navH);
+    window.scrollTo({
+      top: Math.round(sectionTop + scrollable * stop),
+      behavior: prefersReducedMotion ? 'auto' : 'smooth',
+    });
   };
 
   let renderer: THREE.WebGLRenderer | null = null;
@@ -244,306 +347,283 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: !isMobile,
+      alpha: true,
       powerPreference: 'high-performance',
     });
   } catch {
-    updateBeatsUI(prefersReducedMotion ? 0.92 : 0);
-    return { destroy: () => undefined };
+    updateBeatsUI(prefersReducedMotion ? 0.94 : 0);
+    return { goToBeat, destroy: () => undefined };
   }
 
-  const getViewportSize = (): { width: number; height: number } => ({
-    width: Math.max(1, sticky.clientWidth || window.innerWidth),
-    height: Math.max(1, sticky.clientHeight || window.innerHeight - getNavHeight()),
+  const getStageSize = (): { width: number; height: number } => ({
+    width: Math.max(1, stage.clientWidth || 480),
+    height: Math.max(1, stage.clientHeight || 480),
   });
 
-  const initialSize = getViewportSize();
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, isMobile ? 1.5 : 2));
+  const pixelRatio = Math.min(window.devicePixelRatio, isMobile ? 1.5 : 2);
+  const initialSize = getStageSize();
+  renderer.setClearColor(0x000000, 0);
+  renderer.setPixelRatio(pixelRatio);
   renderer.setSize(initialSize.width, initialSize.height, false);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.18;
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x141416);
-  scene.fog = new THREE.FogExp2(0x141416, 0.036);
 
   const camera = new THREE.PerspectiveCamera(
-    isMobile ? 54 : 44,
+    isMobile ? 42 : 38,
     initialSize.width / initialSize.height,
     0.1,
     100
   );
-  camera.position.set(0, -1.0, 13.5);
+  camera.position.set(0, 0, isMobile ? 8.6 : 9.0);
 
-  // 1. Architectural lighting rig
-  const hemiLight = new THREE.HemisphereLight(0xf3f0e9, 0x1f1f21, 0.6);
+  // 1. Refined Studio Lighting Rig (for the sculpted metallic REAL LOOM emblem)
+  const hemiLight = new THREE.HemisphereLight(0xf3f0e9, 0x2a2a2f, 1.15);
   scene.add(hemiLight);
 
-  const keyLight = new THREE.DirectionalLight(0xf3f0e9, 2.3);
-  keyLight.position.set(7, 10, 9);
-  keyLight.castShadow = true;
-  keyLight.shadow.mapSize.set(1024, 1024);
+  const keyLight = new THREE.DirectionalLight(0xf3f0e9, 2.8);
+  keyLight.position.set(4.5, 6.5, 9.5);
   scene.add(keyLight);
 
-  const tealRimLight = new THREE.PointLight(0x16aba4, 18, 26, 1.4);
-  tealRimLight.position.set(-5, 2.5, 4);
-  scene.add(tealRimLight);
+  const frontFillLight = new THREE.DirectionalLight(0xd8c3a5, 1.25);
+  frontFillLight.position.set(-4.5, 2.5, 8.0);
+  scene.add(frontFillLight);
 
-  const sweepLight = new THREE.PointLight(0x16aba4, 22, 20, 1.5);
-  sweepLight.position.set(6, -2, 5);
+  const beigeFillLight = new THREE.PointLight(0xd8c3a5, 14, 24, 1.35);
+  beigeFillLight.position.set(-5.0, -2.5, 5.5);
+  scene.add(beigeFillLight);
+
+  const sweepLight = new THREE.PointLight(0x16aba4, 18, 22, 1.4);
+  sweepLight.position.set(4.5, 2.0, 5.5);
   scene.add(sweepLight);
 
-  // Subtle architectural floor reference grid
-  const floorGrid = new THREE.GridHelper(44, 36, 0x16aba4, 0x2a2a2e);
-  floorGrid.position.y = -4.6;
-  const gridMaterials = Array.isArray(floorGrid.material)
-    ? floorGrid.material
-    : [floorGrid.material];
-  gridMaterials.forEach((mat) => {
-    mat.transparent = true;
-    mat.opacity = 0.22;
-  });
-  scene.add(floorGrid);
+  // Master floating sculpture group (gentle pointer parallax lives here)
+  const rigGroup = new THREE.Group();
+  scene.add(rigGroup);
 
-  // 2. Floating digital particles (atmospheric depth)
-  const particleCount = isMobile ? 260 : 620;
-  const pPositions = new Float32Array(particleCount * 3);
-  const pColors = new Float32Array(particleCount * 3);
+  // 2. Silky Luminous Particle Orb (Single GPU Draw Call)
+  const orbGroup = new THREE.Group();
+  rigGroup.add(orbGroup);
+
+  const particleCount = isMobile ? 1200 : 2400;
+  const cloudPositions = new Float32Array(particleCount * 3);
+  const spherePositions = new Float32Array(particleCount * 3);
+  const haloPositions = new Float32Array(particleCount * 3);
+  const colors = new Float32Array(particleCount * 3);
+  const sizes = new Float32Array(particleCount);
+  const seeds = new Float32Array(particleCount);
+
   const colTeal = new THREE.Color(0x16aba4);
+  const colAqua = new THREE.Color(0x7ef7f0);
+  const colBeige = new THREE.Color(0xd8c3a5);
   const colPaper = new THREE.Color(0xf3f0e9);
 
-  for (let i = 0; i < particleCount; i++) {
-    const radius = 3.5 + Math.random() * 14;
-    const theta = Math.random() * Math.PI * 2;
-    const y = (Math.random() - 0.5) * 12;
-    pPositions[i * 3] = Math.cos(theta) * radius;
-    pPositions[i * 3 + 1] = y;
-    pPositions[i * 3 + 2] = Math.sin(theta) * radius - 1.5;
+  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+  const orbRadius = 2.05;
 
-    const c = Math.random() > 0.35 ? colTeal : colPaper;
-    pColors[i * 3] = c.r;
-    pColors[i * 3 + 1] = c.g;
-    pColors[i * 3 + 2] = c.b;
+  for (let i = 0; i < particleCount; i++) {
+    const i3 = i * 3;
+    const t = (i + 0.5) / particleCount;
+
+    // Fibonacci sphere base + subtle radial shimmer depth
+    const y = 1 - 2 * t;
+    const ringR = Math.sqrt(Math.max(0, 1 - y * y));
+    const theta = goldenAngle * i;
+    const shellJitter = 1.0 + (Math.random() - 0.5) * 0.14;
+    const sx = Math.cos(theta) * ringR * orbRadius * shellJitter;
+    const sy = y * orbRadius * shellJitter;
+    const sz = Math.sin(theta) * ringR * orbRadius * shellJitter;
+
+    spherePositions[i3] = sx;
+    spherePositions[i3 + 1] = sy;
+    spherePositions[i3 + 2] = sz;
+
+    // Act 1 loose luminous cloud (kept comfortably inside the stage bounds)
+    const cloudScale = 1.1 + Math.random() * 0.44;
+    cloudPositions[i3] = sx * cloudScale + (Math.random() - 0.5) * 0.36;
+    cloudPositions[i3 + 1] = sy * cloudScale + (Math.random() - 0.5) * 0.36;
+    cloudPositions[i3 + 2] = sz * cloudScale + (Math.random() - 0.5) * 0.36;
+
+    // Act 4 wide soft halo framing the sculpted REAL LOOM emblem
+    const haloAngle = Math.random() * Math.PI * 2;
+    const haloRadius = 2.05 + Math.random() * 1.1;
+    const haloZ = (Math.random() - 0.5) * 2.2 - 0.8;
+    haloPositions[i3] = Math.cos(haloAngle) * haloRadius;
+    haloPositions[i3 + 1] = Math.sin(haloAngle) * haloRadius * 0.88;
+    haloPositions[i3 + 2] = haloZ;
+
+    // Color blend: primarily brand teal + luminous ice-aqua, dusted with warm beige & paper
+    const r = Math.random();
+    const chosen =
+      r < 0.48 ? colTeal : r < 0.72 ? colAqua : r < 0.9 ? colBeige : colPaper;
+    colors[i3] = chosen.r;
+    colors[i3 + 1] = chosen.g;
+    colors[i3 + 2] = chosen.b;
+
+    // Mostly ultra-fine pinpoint stardust with occasional crisp highlights
+    sizes[i] = Math.random() > 0.9 ? 4.4 + Math.random() * 2.2 : 1.7 + Math.random() * 1.9;
+    seeds[i] = Math.random();
   }
 
   const particleGeo = new THREE.BufferGeometry();
-  particleGeo.setAttribute('position', new THREE.BufferAttribute(pPositions, 3));
-  particleGeo.setAttribute('color', new THREE.BufferAttribute(pColors, 3));
+  particleGeo.setAttribute('position', new THREE.BufferAttribute(cloudPositions, 3));
+  particleGeo.setAttribute('aSpherePos', new THREE.BufferAttribute(spherePositions, 3));
+  particleGeo.setAttribute('aHaloPos', new THREE.BufferAttribute(haloPositions, 3));
+  particleGeo.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
+  particleGeo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+  particleGeo.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 1));
 
-  const glowTexture = createGlowSpriteTexture();
-  const particleMat = new THREE.PointsMaterial({
-    size: isMobile ? 0.14 : 0.12,
-    map: glowTexture,
-    vertexColors: true,
+  const particleUniforms = {
+    uTime: { value: 0 },
+    uPixelRatio: { value: pixelRatio },
+    uOrbBlend: { value: 0 },
+    uTension: { value: 0 },
+    uHaloBlend: { value: 0 },
+  };
+
+  const particleMat = new THREE.ShaderMaterial({
+    uniforms: particleUniforms,
+    vertexShader: PARTICLE_VERTEX_SHADER,
+    fragmentShader: PARTICLE_FRAGMENT_SHADER,
     transparent: true,
-    opacity: 0.72,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
-  const particles = new THREE.Points(particleGeo, particleMat);
-  scene.add(particles);
 
-  // 3. Act 1 & Act 2: Glowing 3D digital threads + live data packets
-  const threadsGroup = new THREE.Group();
-  scene.add(threadsGroup);
+  const particleMesh = new THREE.Points(particleGeo, particleMat);
+  orbGroup.add(particleMesh);
 
-  const threadCount = isMobile ? 12 : 18;
-  const threadEntries: ThreadEntry[] = [];
-  const packetGeo = new THREE.SphereGeometry(0.055, 10, 10);
-  const packetMatTeal = new THREE.MeshBasicMaterial({ color: 0x3ef0e7 });
-  const packetMatPaper = new THREE.MeshBasicMaterial({ color: 0xf3f0e9 });
+  // 3. Layered Silky Fresnel Energy Wisps (Translucent Flowing Shells)
+  const wispUniformsInner = {
+    uTime: { value: 0 },
+    uFlowSpeed: { value: 0.72 },
+    uWaveAmp: { value: 0.14 },
+    uOpacity: { value: 0.2 },
+    uTension: { value: 0 },
+    uPhaseOffset: { value: 0.0 },
+    uColorDeep: { value: new THREE.Color(0x0b5855) },
+    uColorTeal: { value: new THREE.Color(0x16aba4) },
+    uColorAqua: { value: new THREE.Color(0x8ff9f2) },
+    uColorBeige: { value: new THREE.Color(0xd8c3a5) },
+  };
 
-  for (let i = 0; i < threadCount; i++) {
-    const angle = (i / threadCount) * Math.PI * 2;
-    const isTeal = i % 3 !== 0;
-    const outerR = 7.5 + (i % 4) * 1.1;
-    const midR = 2.1 + (i % 3) * 0.45;
-    const ySpread = ((i % 5) - 2) * 1.35;
+  const wispUniformsOuter = {
+    uTime: { value: 0 },
+    uFlowSpeed: { value: -0.54 },
+    uWaveAmp: { value: 0.2 },
+    uOpacity: { value: 0.12 },
+    uTension: { value: 0 },
+    uPhaseOffset: { value: 2.3 },
+    uColorDeep: { value: new THREE.Color(0x0c4c4a) },
+    uColorTeal: { value: new THREE.Color(0x16aba4) },
+    uColorAqua: { value: new THREE.Color(0x70efe7) },
+    uColorBeige: { value: new THREE.Color(0xd8c3a5) },
+  };
 
-    const curve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(
-        Math.cos(angle) * outerR,
-        ySpread - 2.6,
-        Math.sin(angle) * outerR + 3.0
-      ),
-      new THREE.Vector3(
-        Math.cos(angle + 0.55) * (outerR * 0.62),
-        ySpread * 0.6,
-        Math.sin(angle + 0.55) * (outerR * 0.62)
-      ),
-      new THREE.Vector3(
-        Math.cos(angle + 1.35) * midR,
-        -ySpread * 0.35,
-        Math.sin(angle + 1.35) * midR
-      ),
-      new THREE.Vector3(
-        Math.cos(angle + 2.25) * (midR * 0.52),
-        ySpread * 0.25,
-        Math.sin(angle + 2.25) * (midR * 0.52)
-      ),
-      new THREE.Vector3(Math.cos(angle + 3.0) * 0.45, ((i % 3) - 1) * 0.45, 0),
-    ]);
-
-    const tubularSegments = isMobile ? 56 : 84;
-    const radialSegments = 6;
-    const radius = isTeal ? 0.022 : 0.015;
-    const tubeGeo = new THREE.TubeGeometry(curve, tubularSegments, radius, radialSegments, false);
-    const totalIndices = tubeGeo.index ? tubeGeo.index.count : tubeGeo.attributes.position.count;
-    tubeGeo.setDrawRange(0, 0);
-
-    const baseOpacity = isTeal ? 0.92 : 0.65;
-    const tubeMat = new THREE.MeshStandardMaterial({
-      color: isTeal ? 0x16aba4 : 0xf3f0e9,
-      emissive: isTeal ? 0x16aba4 : 0xdad5c9,
-      emissiveIntensity: isTeal ? 0.95 : 0.35,
-      roughness: 0.25,
-      metalness: 0.4,
+  const innerWispMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(orbRadius * 0.98, isMobile ? 44 : 68, isMobile ? 44 : 68),
+    new THREE.ShaderMaterial({
+      uniforms: wispUniformsInner,
+      vertexShader: WISP_VERTEX_SHADER,
+      fragmentShader: WISP_FRAGMENT_SHADER,
       transparent: true,
-      opacity: baseOpacity,
-    });
-
-    const mesh = new THREE.Mesh(tubeGeo, tubeMat);
-    threadsGroup.add(mesh);
-
-    const packet = new THREE.Mesh(packetGeo, isTeal ? packetMatTeal : packetMatPaper);
-    threadsGroup.add(packet);
-
-    threadEntries.push({
-      curve,
-      tubeGeo,
-      tubeMat,
-      totalIndices,
-      packet,
-      offset: (i / threadCount) * 0.28,
-      speed: 0.18 + (i % 4) * 0.05,
-      baseOpacity,
-    });
-  }
-
-  // 4. Act 3: Digital Formation (Architectural Lattice, AI Nodes, UI Planes)
-  const formationGroup = new THREE.Group();
-  scene.add(formationGroup);
-
-  const outerCoreGeo = new THREE.IcosahedronGeometry(2.35, 1);
-  const outerEdges = new THREE.LineSegments(
-    new THREE.EdgesGeometry(outerCoreGeo),
-    new THREE.LineBasicMaterial({ color: 0x16aba4, transparent: true, opacity: 0.42 })
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    })
   );
-  formationGroup.add(outerEdges);
 
-  const innerBoxGeo = new THREE.BoxGeometry(2.15, 2.15, 2.15, 3, 3, 3);
-  const innerEdges = new THREE.LineSegments(
-    new THREE.EdgesGeometry(innerBoxGeo),
-    new THREE.LineBasicMaterial({ color: 0xf3f0e9, transparent: true, opacity: 0.22 })
+  const outerWispMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(orbRadius * 1.07, isMobile ? 36 : 56, isMobile ? 36 : 56),
+    new THREE.ShaderMaterial({
+      uniforms: wispUniformsOuter,
+      vertexShader: WISP_VERTEX_SHADER,
+      fragmentShader: WISP_FRAGMENT_SHADER,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.FrontSide,
+    })
   );
-  formationGroup.add(innerEdges);
 
-  const icoPos = outerCoreGeo.attributes.position;
-  const uniqueVerts: THREE.Vector3[] = [];
-  const seen = new Set<string>();
-  for (let i = 0; i < icoPos.count; i++) {
-    const vx = icoPos.getX(i);
-    const vy = icoPos.getY(i);
-    const vz = icoPos.getZ(i);
-    const key = `${vx.toFixed(2)},${vy.toFixed(2)},${vz.toFixed(2)}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      uniqueVerts.push(new THREE.Vector3(vx, vy, vz));
+  orbGroup.add(innerWispMesh, outerWispMesh);
+
+  // 4. Hair-Thin Delicate Orbital Rings + Gliding Micro-Beads (Acts 2–3)
+  const ringsGroup = new THREE.Group();
+  orbGroup.add(ringsGroup);
+
+  const ringSpecs = [
+    { rx: 2.42, ry: 2.42, tx: 1.05, ty: 0.25, tz: 0.2, color: 0x16aba4, speed: 0.36, phase: 0.0 },
+    { rx: 2.64, ry: 2.52, tx: 0.45, ty: 1.12, tz: -0.35, color: 0xd8c3a5, speed: -0.28, phase: 2.1 },
+    { rx: 2.26, ry: 2.34, tx: -0.78, ty: 0.55, tz: 0.65, color: 0x7ef7f0, speed: 0.44, phase: 4.2 },
+  ] as const;
+
+  const beadGeo = new THREE.SphereGeometry(0.036, 10, 10);
+  const orbitRings: OrbitRingEntry[] = ringSpecs.map((spec) => {
+    const segments = 96;
+    const pts: THREE.Vector3[] = [];
+    for (let s = 0; s < segments; s++) {
+      const a = (s / segments) * Math.PI * 2;
+      pts.push(new THREE.Vector3(Math.cos(a) * spec.rx, Math.sin(a) * spec.ry, 0));
     }
-  }
-  outerCoreGeo.dispose();
-  innerBoxGeo.dispose();
+    const geo = new THREE.BufferGeometry().setFromPoints(pts);
+    const mat = new THREE.LineBasicMaterial({
+      color: spec.color,
+      transparent: true,
+      opacity: 0,
+    });
+    const line = new THREE.LineLoop(geo, mat);
+    line.rotation.set(spec.tx, spec.ty, spec.tz);
 
-  const nodeInstanced = new THREE.InstancedMesh(
-    new THREE.SphereGeometry(0.06, 10, 10),
-    new THREE.MeshStandardMaterial({
-      color: 0x16aba4,
-      emissive: 0x16aba4,
-      emissiveIntensity: 1.2,
-      roughness: 0.2,
-    }),
-    uniqueVerts.length
-  );
-  const dummy = new THREE.Object3D();
-  uniqueVerts.forEach((v, idx) => {
-    dummy.position.copy(v);
-    dummy.updateMatrix();
-    nodeInstanced.setMatrixAt(idx, dummy.matrix);
+    const beadMat = new THREE.MeshBasicMaterial({
+      color: spec.color,
+      transparent: true,
+      opacity: 0,
+    });
+    const bead = new THREE.Mesh(beadGeo, beadMat);
+    line.add(bead);
+    ringsGroup.add(line);
+
+    return {
+      line,
+      material: mat,
+      bead,
+      radiusX: spec.rx,
+      radiusY: spec.ry,
+      tiltX: spec.tx,
+      tiltY: spec.ty,
+      tiltZ: spec.tz,
+      speed: spec.speed,
+      phase: spec.phase,
+    };
   });
-  nodeInstanced.instanceMatrix.needsUpdate = true;
-  formationGroup.add(nodeInstanced);
-
-  const modulePlanes: ModulePlaneEntry[] = [];
-  MODULE_CONFIGS.forEach((cfg) => {
-    const cardGroup = new THREE.Group();
-    const planeGeo = new THREE.PlaneGeometry(cfg.w, cfg.h);
-    const pane = new THREE.Mesh(
-      planeGeo,
-      new THREE.MeshPhysicalMaterial({
-        color: 0x232428,
-        metalness: 0.2,
-        roughness: 0.15,
-        transparent: true,
-        opacity: 0.45,
-        side: THREE.DoubleSide,
-      })
-    );
-    const border = new THREE.LineSegments(
-      new THREE.EdgesGeometry(planeGeo),
-      new THREE.LineBasicMaterial({ color: 0x16aba4, transparent: true, opacity: 0.75 })
-    );
-
-    for (let row = 0; row < 3; row++) {
-      const barW = cfg.w * (0.65 - row * 0.14);
-      const bar = new THREE.Mesh(
-        new THREE.PlaneGeometry(barW, 0.045),
-        new THREE.MeshBasicMaterial({
-          color: row === 0 ? 0x16aba4 : 0xf3f0e9,
-          transparent: true,
-          opacity: row === 0 ? 0.9 : 0.45,
-          side: THREE.DoubleSide,
-        })
-      );
-      bar.position.set(-cfg.w * 0.36 + barW / 2, 0.2 - row * 0.18, 0.01);
-      cardGroup.add(bar);
-    }
-
-    cardGroup.add(pane, border);
-    cardGroup.position.set(cfg.pos[0], cfg.pos[1], cfg.pos[2]);
-    cardGroup.rotation.set(cfg.rot[0], cfg.rot[1], cfg.rot[2]);
-    formationGroup.add(cardGroup);
-    modulePlanes.push({ group: cardGroup, baseY: cfg.pos[1] });
-  });
-
-  formationGroup.scale.setScalar(0.001);
 
   // 5. Act 4: Sculpted 3D REAL LOOM Woven Emblem
   const logoGroup = new THREE.Group();
-  logoGroup.position.y = 0.65;
-  scene.add(logoGroup);
+  rigGroup.add(logoGroup);
 
   const matCharcoal = new THREE.MeshStandardMaterial({
-    color: 0x36373a,
-    metalness: 0.72,
-    roughness: 0.28,
+    color: 0x62646b,
+    emissive: 0x232428,
+    emissiveIntensity: 0.45,
+    metalness: 0.58,
+    roughness: 0.26,
   });
 
   const matTeal = new THREE.MeshStandardMaterial({
     color: 0x16aba4,
     emissive: 0x16aba4,
-    emissiveIntensity: 0.75,
+    emissiveIntensity: 0.68,
     metalness: 0.35,
     roughness: 0.22,
   });
 
-  const UNIT = 0.029;
+  const UNIT = 0.032;
   const logoPieces: LogoPieceEntry[] = EMBLEM_BARS.map(([x, y, w, h, zOff, isTeal], idx) => {
-    const depth = isTeal ? 0.18 : 0.15;
+    const depth = isTeal ? 0.2 : 0.16;
     const geo = new THREE.BoxGeometry(w * UNIT, h * UNIT, depth);
     const mesh = new THREE.Mesh(geo, isTeal ? matTeal : matCharcoal);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
 
     const targetPos = new THREE.Vector3(
       (x + w / 2 - 50) * UNIT,
@@ -553,9 +633,9 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
 
     const dirAngle = (idx / EMBLEM_BARS.length) * Math.PI * 2;
     const startPos = new THREE.Vector3(
-      targetPos.x + Math.cos(dirAngle) * 3.8,
-      targetPos.y + Math.sin(dirAngle) * 2.6,
-      targetPos.z - 4.2 + (idx % 3) * 1.4
+      targetPos.x + Math.cos(dirAngle) * 2.4,
+      targetPos.y + Math.sin(dirAngle) * 2.1,
+      targetPos.z - 2.6 + (idx % 3) * 0.9
     );
 
     mesh.position.copy(startPos);
@@ -565,12 +645,14 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     return { mesh, targetPos, startPos };
   });
 
-  // 6. Scroll choreography & camera interpolation
-  let targetProgress = prefersReducedMotion ? 0.92 : 0;
+  // 6. Scroll Choreography, Pointer Parallax & Viewport Observers
+  let targetProgress = prefersReducedMotion ? 0.94 : 0;
   let smoothProgress = targetProgress;
   let pointerX = 0;
   let pointerY = 0;
-  let isCanvasVisible = true;
+  let smoothPtrX = 0;
+  let smoothPtrY = 0;
+  let isSectionVisible = true;
   let rafId = 0;
   let destroyed = false;
 
@@ -591,112 +673,118 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   const visObserver = new IntersectionObserver(
     (entries) => {
       const entry = entries[0];
-      if (entry) isCanvasVisible = entry.isIntersecting;
+      if (entry) isSectionVisible = entry.isIntersecting;
     },
     { threshold: 0.01 }
   );
   visObserver.observe(section);
 
   const onPointerMove = (e: PointerEvent): void => {
+    if (e.pointerType === 'touch') return;
     pointerX = (e.clientX / window.innerWidth - 0.5) * 2;
     pointerY = (e.clientY / window.innerHeight - 0.5) * 2;
   };
   window.addEventListener('pointermove', onPointerMove, { passive: true });
 
-  const camPosA = new THREE.Vector3(0, -1.1, 13.8);
-  const camPosB = new THREE.Vector3(5.4, 1.3, 9.2);
-  const camPosC = new THREE.Vector3(-4.8, 2.6, 8.6);
-  const camPosD = new THREE.Vector3(0, 0.25, isMobile ? 9.6 : 7.8);
-  const currentCamPos = new THREE.Vector3();
-  const lookTarget = new THREE.Vector3(0, 0.15, 0);
   const clock = new THREE.Clock();
 
   const renderFrame = (elapsed: number): void => {
     if (!renderer) return;
 
-    smoothProgress += (targetProgress - smoothProgress) * (prefersReducedMotion ? 1 : 0.085);
+    smoothProgress += (targetProgress - smoothProgress) * (prefersReducedMotion ? 1 : 0.14);
+    smoothPtrX += ((prefersReducedMotion ? 0 : pointerX) - smoothPtrX) * 0.06;
+    smoothPtrY += ((prefersReducedMotion ? 0 : pointerY) - smoothPtrY) * 0.06;
+
     const p = smoothProgress;
 
-    // 1) Camera path across Acts 1 -> 2 -> 3 -> 4
-    if (p < 0.33) {
-      currentCamPos.lerpVectors(camPosA, camPosB, smoothstep(0.0, 0.33, p));
-    } else if (p < 0.68) {
-      currentCamPos.lerpVectors(camPosB, camPosC, smoothstep(0.33, 0.68, p));
-    } else {
-      currentCamPos.lerpVectors(camPosC, camPosD, smoothstep(0.68, 0.92, p));
+    // Gentle camera zoom-in across Acts 1 -> 4
+    const baseZ = isMobile ? 8.6 : 9.0;
+    const finaleZ = isMobile ? 7.6 : 7.8;
+    camera.position.z = baseZ + (finaleZ - baseZ) * smoothstep(0.62, 0.94, p);
+    camera.lookAt(0, 0, 0);
+
+    // Subtle tactile parallax across the sculpture rig
+    rigGroup.rotation.y = smoothPtrX * 0.22;
+    rigGroup.rotation.x = smoothPtrY * 0.14;
+
+    // Phase weights (strictly non-overlapping progression)
+    const orbTighten = smoothstep(0.04, 0.36, p);
+    const wispBloom = smoothstep(0.14, 0.42, p);
+    const weaveTension = smoothstep(0.46, 0.66, p) * (1 - smoothstep(0.72, 0.84, p));
+    const finaleDissolve = smoothstep(0.7, 0.88, p);
+
+    // 1) Update silky particle cloud
+    particleUniforms.uTime.value = elapsed;
+    particleUniforms.uOrbBlend.value = orbTighten;
+    particleUniforms.uTension.value = weaveTension;
+    particleUniforms.uHaloBlend.value = finaleDissolve;
+
+    // 2) Update volumetric translucent silk wisps
+    const wispPresence = (0.22 + wispBloom * 0.68) * (1 - finaleDissolve);
+    wispUniformsInner.uTime.value = elapsed;
+    wispUniformsInner.uOpacity.value = wispPresence * 0.78;
+    wispUniformsInner.uTension.value = weaveTension;
+    wispUniformsOuter.uTime.value = elapsed;
+    wispUniformsOuter.uOpacity.value = wispPresence * 0.48;
+    wispUniformsOuter.uTension.value = weaveTension;
+
+    const wispExhaleScale = 1.0 + finaleDissolve * 0.42;
+    innerWispMesh.scale.setScalar(wispExhaleScale);
+    outerWispMesh.scale.setScalar(wispExhaleScale * 1.03);
+    innerWispMesh.visible = wispPresence > 0.01;
+    outerWispMesh.visible = wispPresence > 0.01;
+
+    // Calm organic rotation of the orb
+    orbGroup.rotation.y = elapsed * 0.14 + p * 1.45;
+    orbGroup.rotation.x = Math.sin(elapsed * 0.28) * 0.12 + p * 0.22;
+
+    // 3) Hair-thin orbital rings gently appear in Acts 2-3 and fade before Act 4
+    const ringAlpha =
+      smoothstep(0.24, 0.44, p) * (1 - smoothstep(0.68, 0.82, p));
+    orbitRings.forEach((ring, idx) => {
+      ring.material.opacity = ringAlpha * (idx === 1 ? 0.24 : 0.3);
+      ring.line.visible = ringAlpha > 0.01;
+      ring.line.rotation.z = ring.tiltZ + elapsed * ring.speed * 0.35 + p * 0.8;
+
+      const beadAngle = elapsed * ring.speed + ring.phase;
+      ring.bead.position.set(
+        Math.cos(beadAngle) * ring.radiusX,
+        Math.sin(beadAngle) * ring.radiusY,
+        0
+      );
+      const bMat = ring.bead.material as THREE.MeshBasicMaterial;
+      bMat.opacity = ringAlpha * 0.9;
+    });
+
+    // 4) Act 4: Sculpted 3D REAL LOOM Emblem crystallizes into crisp lock-in
+    const logoAppear = smoothstep(0.72, 0.92, p);
+    logoGroup.visible = logoAppear > 0.005;
+    if (logoGroup.visible) {
+      logoPieces.forEach((piece, idx) => {
+        const stagger = (idx / logoPieces.length) * 0.14;
+        const localT = smoothstep(0.7 + stagger * 0.6, 0.88 + stagger * 0.4, p);
+        piece.mesh.position.lerpVectors(piece.startPos, piece.targetPos, localT);
+        piece.mesh.rotation.x = (1 - localT) * 0.65;
+        piece.mesh.rotation.y = (1 - localT) * 0.85;
+        piece.mesh.scale.setScalar(Math.max(0.001, localT));
+      });
+
+      logoGroup.rotation.y = Math.sin(elapsed * 0.55) * 0.12 * logoAppear;
+      logoGroup.rotation.x = Math.cos(elapsed * 0.42) * 0.04 * logoAppear;
     }
 
-    const px = prefersReducedMotion ? 0 : pointerX;
-    const py = prefersReducedMotion ? 0 : pointerY;
+    // Sweeping teal specular glint over the emblem
+    sweepLight.position.x = Math.sin(elapsed * 0.85) * 4.8;
+    sweepLight.position.y = Math.cos(elapsed * 0.65) * 2.6 + 0.6;
+    sweepLight.intensity = 12 + logoAppear * 16;
 
-    camera.position.set(
-      currentCamPos.x + px * 0.45,
-      currentCamPos.y - py * 0.32,
-      currentCamPos.z
-    );
-    lookTarget.set(0, smoothstep(0.68, 0.9, p) * 0.45, 0);
-    camera.lookAt(lookTarget);
-
-    // 2) Act 1 & 2: Glowing threads weave inward, then dissolve into core
-    const threadFadeOut = 1 - smoothstep(0.72, 0.88, p);
-    threadsGroup.rotation.y = elapsed * 0.14 + p * 1.9;
-    threadEntries.forEach((entry) => {
-      const drawPct = smoothstep(0.0, 0.56, p + 0.16 - entry.offset);
-      const count = Math.floor(entry.totalIndices * drawPct);
-      entry.tubeGeo.setDrawRange(0, count);
-      entry.tubeMat.opacity = entry.baseOpacity * threadFadeOut;
-
-      const t = (elapsed * entry.speed + entry.offset * 3) % 1;
-      const clampedT = Math.min(t, Math.max(0.01, drawPct));
-      entry.curve.getPointAt(clampedT, entry.packet.position);
-      entry.packet.visible = drawPct > 0.05 && threadFadeOut > 0.05;
-      entry.packet.scale.setScalar(threadFadeOut);
-    });
-
-    // 3) Act 3: Digital Formation rises & rotates, then condenses for Brand Reveal
-    const formIn = smoothstep(0.38, 0.6, p);
-    const formOut = 1 - smoothstep(0.68, 0.82, p);
-    const formScale = Math.max(0.001, formIn * formOut);
-    formationGroup.scale.setScalar(formScale);
-    formationGroup.rotation.y = elapsed * 0.22 + p * 2.4;
-    formationGroup.rotation.x = Math.sin(elapsed * 0.4) * 0.14;
-
-    modulePlanes.forEach((m, idx) => {
-      m.group.position.y = m.baseY + Math.sin(elapsed * 1.3 + idx * 1.8) * 0.12;
-    });
-
-    // 4) Act 4: Sculpted 3D REAL LOOM Emblem weaves into lock-in
-    const logoAppear = smoothstep(0.69, 0.88, p);
-    logoPieces.forEach((piece, idx) => {
-      const stagger = (idx / logoPieces.length) * 0.18;
-      const localT = smoothstep(0.68 + stagger * 0.5, 0.87 + stagger * 0.3, p);
-      piece.mesh.position.lerpVectors(piece.startPos, piece.targetPos, localT);
-      piece.mesh.rotation.x = (1 - localT) * 0.9;
-      piece.mesh.rotation.y = (1 - localT) * 1.2;
-      piece.mesh.scale.setScalar(Math.max(0.001, localT));
-    });
-
-    logoGroup.rotation.y = Math.sin(elapsed * 0.65) * 0.14 * logoAppear + px * 0.18 * logoAppear;
-    logoGroup.rotation.x = Math.cos(elapsed * 0.5) * 0.05 * logoAppear + py * 0.1 * logoAppear;
-
-    // Sweeping teal specular light across emblem during reveal
-    sweepLight.position.x = Math.sin(elapsed * 0.9) * 5.5;
-    sweepLight.position.y = Math.cos(elapsed * 0.7) * 3.0 + 0.5;
-    sweepLight.intensity = 14 + logoAppear * 16;
-
-    // 5) Particle field slow cosmic drift
-    particles.rotation.y = elapsed * 0.03 + p * 0.45;
-    particles.rotation.x = p * 0.18;
-
-    // 6) Sync typography overlay & progress HUD
     updateBeatsUI(p);
-
     renderer.render(scene, camera);
   };
 
   const handleResize = (): void => {
     if (!renderer || destroyed) return;
-    const { width, height } = getViewportSize();
+    const { width, height } = getStageSize();
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
     renderer.setSize(width, height, false);
@@ -706,12 +794,12 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   };
 
   const resizeObserver = new ResizeObserver(handleResize);
-  resizeObserver.observe(sticky);
+  resizeObserver.observe(stage);
 
   const animate = (): void => {
     if (destroyed) return;
     rafId = requestAnimationFrame(animate);
-    if (!isCanvasVisible) return;
+    if (!isSectionVisible) return;
     renderFrame(clock.getElapsedTime());
   };
 
@@ -722,6 +810,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   }
 
   return {
+    goToBeat,
     destroy: () => {
       destroyed = true;
       if (rafId) cancelAnimationFrame(rafId);
@@ -730,7 +819,6 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
       resizeObserver.disconnect();
       window.removeEventListener('pointermove', onPointerMove);
       disposeObjectResources(scene);
-      glowTexture?.dispose();
       renderer?.dispose();
     },
   };

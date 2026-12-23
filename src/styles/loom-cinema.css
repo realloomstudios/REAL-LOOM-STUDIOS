@@ -1,9 +1,9 @@
-/* Scroll-driven 3D Cinematic Stage (Acts 1–4) */
+/* Scroll-driven 3D Cinematic Entrance (Split-Stage Editorial) */
 .loom-cinema {
   --color-ink-deep: #141416;
   --color-beige: #D8C3A5;
   position: relative;
-  height: 520vh;
+  height: 320vh;
   background-color: var(--color-ink-deep);
   color: var(--color-paper);
 }
@@ -15,6 +15,200 @@
   height: calc(100svh - var(--nav-height));
   width: 100%;
   overflow: hidden;
+  background:
+    radial-gradient(
+      circle at 72% 50%,
+      rgba(22, 171, 164, 0.085) 0%,
+      rgba(22, 171, 164, 0.025) 30%,
+      rgba(20, 20, 22, 0) 60%
+    ),
+    radial-gradient(
+      circle at 68% 46%,
+      rgba(216, 195, 165, 0.04) 0%,
+      rgba(20, 20, 22, 0) 44%
+    );
+}
+
+.loom-cinema__layout {
+  height: 100%;
+  display: grid;
+  grid-template-columns: 1fr;
+  grid-template-rows: minmax(240px, 44%) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-4);
+  padding-block: var(--space-5) var(--space-8);
+}
+
+@media (min-width: 960px) {
+  .loom-cinema__layout {
+    grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.15fr);
+    grid-template-rows: 1fr;
+    gap: var(--space-10);
+    padding-block: var(--space-8);
+  }
+}
+
+/* Left Column: Calm Editorial Copy + Minimal Controls */
+.loom-cinema__copy {
+  order: 2;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  position: relative;
+  z-index: 4;
+}
+
+@media (min-width: 960px) {
+  .loom-cinema__copy {
+    order: 1;
+  }
+}
+
+.loom-beats {
+  position: relative;
+  width: 100%;
+  min-height: 225px;
+}
+
+@media (min-width: 960px) {
+  .loom-beats {
+    min-height: 260px;
+  }
+}
+
+.loom-beat {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  text-align: left;
+  opacity: 0;
+  transform: translate3d(0, 20px, 0);
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.loom-beat__eyebrow {
+  margin: 0 0 var(--space-3);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--color-beige);
+}
+
+.loom-beat__title {
+  margin: 0 0 var(--space-4);
+  font-size: clamp(1.65rem, 3.3vw, 2.85rem);
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -0.025em;
+  color: var(--color-paper);
+  max-width: 18ch;
+}
+
+.loom-beat__title em {
+  font-style: normal;
+  color: var(--color-beige);
+}
+
+.loom-beat__sub {
+  margin: 0;
+  max-width: 44ch;
+  font-size: clamp(0.9rem, 1.15vw, 1.025rem);
+  font-weight: 400;
+  line-height: 1.65;
+  color: var(--color-paper-muted);
+}
+
+.loom-beat__cta-wrap {
+  margin-top: var(--space-6);
+}
+
+/* Minimal Pagination Dots + Quiet Skip Link */
+.loom-cinema__controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  margin-top: var(--space-5);
+}
+
+@media (min-width: 960px) {
+  .loom-cinema__controls {
+    margin-top: var(--space-8);
+  }
+}
+
+.loom-cinema__dots {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.loom-cinema__dot {
+  width: 8px;
+  height: 8px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background-color: rgba(243, 240, 233, 0.26);
+  cursor: pointer;
+  transition:
+    width 0.28s ease,
+    background-color 0.28s ease,
+    transform 0.18s ease;
+}
+
+.loom-cinema__dot:hover {
+  background-color: rgba(216, 195, 165, 0.75);
+  transform: scale(1.15);
+}
+
+.loom-cinema__dot--active {
+  width: 24px;
+  background-color: var(--color-beige);
+}
+
+.loom-cinema__skip {
+  background: none;
+  border: 0;
+  padding: var(--space-1) 0;
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: rgba(201, 197, 188, 0.62);
+  cursor: pointer;
+  transition: color 0.2s ease, opacity 0.25s ease;
+}
+
+.loom-cinema__skip:hover {
+  color: var(--color-paper);
+}
+
+/* Right Column: Dedicated 3D Stage (Zero Overlap with Text) */
+.loom-cinema__stage {
+  order: 1;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 240px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  -webkit-mask-image: radial-gradient(ellipse 52% 52% at 50% 50%, #000 72%, transparent 100%);
+  mask-image: radial-gradient(ellipse 52% 52% at 50% 50%, #000 72%, transparent 100%);
+}
+
+@media (min-width: 960px) {
+  .loom-cinema__stage {
+    order: 2;
+    min-height: 460px;
+  }
 }
 
 .loom-cinema__canvas {
@@ -25,143 +219,14 @@
   display: block;
 }
 
-/* Subtle cinematic vignette so typography reads with razor clarity */
-.loom-cinema__vignette {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background:
-    radial-gradient(circle at 50% 50%, rgba(20, 20, 22, 0.08) 0%, rgba(20, 20, 22, 0.72) 100%),
-    linear-gradient(
-      to bottom,
-      rgba(20, 20, 22, 0.45) 0%,
-      transparent 22%,
-      transparent 78%,
-      rgba(20, 20, 22, 0.65) 100%
+@media (max-width: 959px) {
+  .loom-cinema__sticky {
+    background: radial-gradient(
+      circle at 50% 24%,
+      rgba(22, 171, 164, 0.09) 0%,
+      rgba(20, 20, 22, 0) 56%
     );
-}
-
-/* Storyboard Text Overlay Layer */
-.loom-beats {
-  position: absolute;
-  inset: 0;
-  z-index: 5;
-  pointer-events: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px 24px 68px;
-}
-
-.loom-beat {
-  position: absolute;
-  width: min(100%, 860px);
-  padding-inline: 20px;
-  text-align: center;
-  opacity: 0;
-  transform: translate3d(0, 28px, 0);
-  will-change: transform, opacity;
-  pointer-events: none;
-}
-
-.loom-beat--brand {
-  top: auto;
-  bottom: 10vh;
-}
-
-.loom-beat__eyebrow {
-  margin: 0 0 14px;
-  font-size: 0.75rem;
-  font-weight: 700;
-  letter-spacing: 0.22em;
-  text-transform: uppercase;
-  color: var(--color-beige);
-}
-
-.loom-beat__title {
-  margin: 0 auto 16px;
-  font-size: clamp(2.1rem, 5.6vw, 4.75rem);
-  font-weight: 800;
-  line-height: 1.06;
-  letter-spacing: -0.03em;
-  color: var(--color-paper);
-  text-shadow: 0 10px 36px rgba(0, 0, 0, 0.55);
-}
-
-.loom-beat__title em {
-  font-style: normal;
-  color: var(--color-beige);
-}
-
-.loom-beat__sub {
-  margin: 0 auto;
-  max-width: 54ch;
-  font-size: clamp(0.95rem, 1.5vw, 1.125rem);
-  font-weight: 400;
-  color: var(--color-paper-muted);
-}
-
-.loom-beat__cta-wrap {
-  margin-top: 24px;
-}
-
-/* Cinematic HUD: Chapter Progress Rail + Scroll Cue */
-.loom-hud {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 24px;
-  z-index: 6;
-  pointer-events: none;
-}
-
-.loom-hud__inner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.loom-hud__chapter {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  font-size: 0.7rem;
-  font-weight: 700;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--color-paper-muted);
-}
-
-.loom-hud__dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 1px;
-  background: var(--color-teal);
-}
-
-.loom-hud__progress {
-  flex: 0 1 180px;
-  height: 2px;
-  background: rgba(243, 240, 233, 0.18);
-  overflow: hidden;
-}
-
-.loom-hud__progress-fill {
-  width: 100%;
-  height: 100%;
-  background: var(--color-teal);
-  transform-origin: left center;
-  transform: scaleX(0);
-}
-
-.loom-hud__cue {
-  font-size: 0.7rem;
-  font-weight: 600;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--color-paper-muted);
-  transition: opacity 0.3s ease;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -175,13 +240,13 @@
   }
 
   .loom-beat--brand {
-    display: block;
+    display: flex;
     opacity: 1 !important;
     transform: none !important;
     pointer-events: auto !important;
   }
 
-  .loom-hud__cue {
+  .loom-cinema__controls {
     display: none;
   }
 }
