@@ -31,7 +31,7 @@ interface FaceConfig {
   readonly body: string;
   readonly highlight: string;
   readonly footer: string;
-  readonly motif: 'threads' | 'weave' | 'architecture' | 'emblem';
+  readonly motif: 'threads' | 'weave' | 'architecture' | 'peek';
   readonly tintPrimary: string;
   readonly tintSecondary: string;
 }
@@ -43,18 +43,47 @@ interface AnimatedFace {
   readonly draw: (time: number) => void;
 }
 
-type EmblemBar = readonly [x: number, y: number, w: number, h: number, zOffset: number, isTeal: boolean];
+type EmblemBar = readonly [
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  zOffset: number,
+  isTeal: boolean,
+];
 
-interface LogoPieceEntry {
-  readonly mesh: THREE.Mesh;
-  readonly reflMesh: THREE.Mesh;
-  readonly targetPos: THREE.Vector3;
-  readonly startPos: THREE.Vector3;
+interface CubeTileSlot {
+  readonly faceIndex: number; // 0: +Z (Act1), 1: +X (Act2), 2: -Z (Act3), 3: -X (Peek), 4: +Y (Top), 5: -Y (Bottom)
+  readonly col: 0 | 1;
+  readonly row: 0 | 1;
+  readonly localPos: THREE.Vector3;
+  readonly localQuat: THREE.Quaternion;
+  readonly faceNormal: THREE.Vector3;
 }
 
-// Scroll progress anchor for each clickable pagination dot (centered in each act's dwell plateau)
+interface MorphPiece {
+  readonly root: THREE.Group;
+  readonly bodyMesh: THREE.Mesh;
+  readonly skinMesh: THREE.Mesh;
+  readonly skinMat: THREE.MeshStandardMaterial;
+  readonly reflRoot: THREE.Group;
+  readonly reflBodyMat: THREE.ShaderMaterial;
+  readonly reflSkinMesh: THREE.Mesh;
+  readonly reflSkinMat: THREE.ShaderMaterial;
+  readonly tile: CubeTileSlot;
+  readonly logoLocalPos: THREE.Vector3;
+  readonly logoScale: THREE.Vector3;
+  readonly isTeal: boolean;
+  readonly stagger: number;
+  readonly explodeDist: number;
+  readonly tumbleAxis: THREE.Vector3;
+  readonly tumbleSign: number;
+}
+
+// Scroll progress anchors for each clickable pagination dot
 const BEAT_SCROLL_STOPS = [0.0, 0.38, 0.65, 0.96] as const;
 
+// Exact 24 bars of the REAL LOOM woven mark — 1-to-1 bijection with 6 cube faces × 4 quadrants = 24 tiles
 const EMBLEM_3D_BARS: readonly EmblemBar[] = [
   // Outer left corner brackets & center notch
   [12, 4, 14, 10, 0.0, false],
@@ -117,16 +146,16 @@ const SIDE_FACES: readonly FaceConfig[] = [
   },
   {
     indexTag: '04  /  WOVEN INTO FORM',
-    body: 'Software freelancing & digital solutions—weaving visions into form.',
-    highlight: 'weaving visions into form.',
+    body: '',
+    highlight: '',
     footer: 'REAL LOOM STUDIOS',
-    motif: 'emblem',
-    tintPrimary: 'rgba(22, 171, 164, 0.30)',
-    tintSecondary: 'rgba(216, 195, 165, 0.18)',
+    motif: 'peek',
+    tintPrimary: 'rgba(22, 171, 164, 0.28)',
+    tintSecondary: 'rgba(216, 195, 165, 0.16)',
   },
 ];
 
-// Subtle undulating dotted particle-wave ribbon behind the cube (echoing CRYPTIO's wave backdrop)
+// Subtle undulating dotted particle-wave ribbon behind the cube & emblem
 const WAVE_VERTEX_SHADER = /* glsl */ `
   uniform float uTime;
   uniform float uPixelRatio;
@@ -168,8 +197,8 @@ const WAVE_FRAGMENT_SHADER = /* glsl */ `
   }
 `;
 
-// World-space vertical mirror reflection shader (fades smoothly into the glossy dark floor with zero seam)
-const REFL_VERTEX_SHADER = /* glsl */ `
+// World-space vertical mirror reflection shader for textured skins
+const REFL_SKIN_VERTEX = /* glsl */ `
   varying vec2 vUv;
   varying float vWorldY;
 
@@ -181,7 +210,7 @@ const REFL_VERTEX_SHADER = /* glsl */ `
   }
 `;
 
-const REFL_FRAGMENT_SHADER = /* glsl */ `
+const REFL_SKIN_FRAGMENT = /* glsl */ `
   uniform sampler2D uMap;
   uniform float uFloorY;
   uniform float uOpacityScale;
@@ -191,11 +220,36 @@ const REFL_FRAGMENT_SHADER = /* glsl */ `
 
   void main() {
     vec4 tex = texture2D(uMap, vUv);
-    // Brightest right beneath the cube, fading seamlessly to transparent downward
     float verticalFade = smoothstep(uFloorY - 2.3, uFloorY - 0.05, vWorldY);
     float alpha = verticalFade * verticalFade * 0.38 * uOpacityScale;
     if (alpha < 0.005) discard;
     gl_FragColor = vec4(tex.rgb * 0.92, alpha);
+  }
+`;
+
+// World-space vertical mirror reflection shader for solid 3D logo bars
+const REFL_SOLID_VERTEX = /* glsl */ `
+  varying float vWorldY;
+
+  void main() {
+    vec4 worldPos = modelMatrix * vec4(position, 1.0);
+    vWorldY = worldPos.y;
+    gl_Position = projectionMatrix * viewMatrix * worldPos;
+  }
+`;
+
+const REFL_SOLID_FRAGMENT = /* glsl */ `
+  uniform vec3 uColor;
+  uniform float uFloorY;
+  uniform float uOpacity;
+
+  varying float vWorldY;
+
+  void main() {
+    float verticalFade = smoothstep(uFloorY - 2.3, uFloorY - 0.05, vWorldY);
+    float alpha = verticalFade * verticalFade * uOpacity;
+    if (alpha < 0.005) discard;
+    gl_FragColor = vec4(uColor, alpha);
   }
 `;
 
@@ -254,14 +308,10 @@ function drawCornerBrackets(ctx: CanvasRenderingContext2D, size: number): void {
   const pad = 42;
   const arm = 26;
   ctx.save();
-  ctx.strokeStyle = 'rgba(22, 171, 164, 0.42)';
-  ctx.lineWidth = 2;
-
-  // Inner subtle box border
   ctx.strokeStyle = 'rgba(243, 240, 233, 0.1)';
+  ctx.lineWidth = 2;
   ctx.strokeRect(pad, pad, size - pad * 2, size - pad * 2);
 
-  // Bright corner ticks
   ctx.strokeStyle = 'rgba(22, 171, 164, 0.78)';
   ctx.lineWidth = 3;
   const corners: ReadonlyArray<readonly [number, number, number, number]> = [
@@ -380,7 +430,6 @@ function createSideFace(config: FaceConfig, maxAnisotropy: number, resolution: n
     const S = resolution;
     ctx.clearRect(0, 0, S, S);
 
-    // 1. Rich obsidian dark base
     const baseGrad = ctx.createLinearGradient(0, 0, S, S);
     baseGrad.addColorStop(0, '#13151A');
     baseGrad.addColorStop(0.55, '#191B20');
@@ -388,7 +437,6 @@ function createSideFace(config: FaceConfig, maxAnisotropy: number, resolution: n
     ctx.fillStyle = baseGrad;
     ctx.fillRect(0, 0, S, S);
 
-    // 2. Soft moving luminous aura inside the cube face (Cinema4D glow feel)
     const gx1 = S * (0.28 + Math.sin(time * 0.55) * 0.14);
     const gy1 = S * (0.3 + Math.cos(time * 0.45) * 0.12);
     const aura1 = ctx.createRadialGradient(gx1, gy1, 10, gx1, gy1, S * 0.62);
@@ -405,7 +453,6 @@ function createSideFace(config: FaceConfig, maxAnisotropy: number, resolution: n
     ctx.fillStyle = aura2;
     ctx.fillRect(0, 0, S, S);
 
-    // 3. Per-act live animated geometric motif inside the box
     ctx.save();
     if (config.motif === 'threads') {
       for (let i = 0; i < 7; i++) {
@@ -441,7 +488,6 @@ function createSideFace(config: FaceConfig, maxAnisotropy: number, resolution: n
         ctx.lineTo(S - 48, i * step + shift);
         ctx.stroke();
       }
-      // Subtle glowing intersection sparks
       for (let k = 0; k < 6; k++) {
         const px = S * (0.2 + ((k * 0.17 + time * 0.03) % 0.65));
         const py = S * (0.22 + ((k * 0.23) % 0.58));
@@ -464,7 +510,6 @@ function createSideFace(config: FaceConfig, maxAnisotropy: number, resolution: n
         ctx.lineTo(S - 44, i * grid);
         ctx.stroke();
       }
-      // Animated glowing wireframe rings inside the box
       const pulse = 1 + Math.sin(time * 1.1) * 0.04;
       ctx.strokeStyle = 'rgba(22, 171, 164, 0.34)';
       ctx.lineWidth = 2;
@@ -474,45 +519,35 @@ function createSideFace(config: FaceConfig, maxAnisotropy: number, resolution: n
       ctx.strokeStyle = 'rgba(216, 195, 165, 0.22)';
       ctx.strokeRect(S * 0.24, S * 0.24, S * 0.52, S * 0.52);
     } else {
-      // Emblem face: subtle sweeping light sheen
-      const sweepX = S * (0.5 + Math.sin(time * 0.7) * 0.45);
-      const sheen = ctx.createLinearGradient(sweepX - 180, 0, sweepX + 180, S);
-      sheen.addColorStop(0, 'rgba(22, 171, 164, 0)');
-      sheen.addColorStop(0.5, 'rgba(22, 171, 164, 0.14)');
-      sheen.addColorStop(1, 'rgba(22, 171, 164, 0)');
-      ctx.fillStyle = sheen;
-      ctx.fillRect(0, 0, S, S);
+      // Clean dark woven architectural peek face (no competing flat text before the box breaks into the 3D logo)
+      const grid = S / 8;
+      ctx.strokeStyle = 'rgba(22, 171, 164, 0.16)';
+      ctx.lineWidth = 1.5;
+      for (let i = 1; i < 8; i++) {
+        ctx.beginPath();
+        ctx.moveTo(i * grid, 48);
+        ctx.lineTo(i * grid, S - 48);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(48, i * grid);
+        ctx.lineTo(S - 48, i * grid);
+        ctx.stroke();
+      }
+      drawEmblemMark(ctx, S / 2, S / 2, S * 0.34, time);
     }
     ctx.restore();
 
-    // 4. Crisp architectural inner frame & corner brackets
     drawCornerBrackets(ctx, S);
 
-    // 5. Crisp story copy cleanly framed INSIDE the cube face (no headline duplication)
-    ctx.save();
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
+    if (config.motif !== 'peek') {
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
 
-    // Top chapter tag inside the box
-    ctx.fillStyle = '#D8C3A5';
-    ctx.font = `700 ${Math.round(S * 0.027)}px Montserrat, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-    ctx.fillText(config.indexTag, S / 2, S * 0.16);
+      ctx.fillStyle = '#D8C3A5';
+      ctx.font = `700 ${Math.round(S * 0.027)}px Montserrat, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+      ctx.fillText(config.indexTag, S / 2, S * 0.16);
 
-    if (config.motif === 'emblem') {
-      // Woven REAL LOOM mark + concise story tagline inside Face 4
-      drawEmblemMark(ctx, S / 2, S * 0.37, S * 0.23, time);
-      drawStyledParagraph(
-        ctx,
-        config.body,
-        config.highlight,
-        S / 2,
-        S * 0.62,
-        S * 0.72,
-        Math.round(S * 0.044),
-        Math.round(S * 0.064)
-      );
-    } else {
-      // Full act story copy cleanly word-wrapped inside the cube face
       drawStyledParagraph(
         ctx,
         config.body,
@@ -523,16 +558,15 @@ function createSideFace(config: FaceConfig, maxAnisotropy: number, resolution: n
         Math.round(S * 0.046),
         Math.round(S * 0.068)
       );
+
+      ctx.fillStyle = 'rgba(22, 171, 164, 0.55)';
+      ctx.fillRect(S * 0.42, S * 0.78, S * 0.16, 2);
+
+      ctx.fillStyle = '#C9C5BC';
+      ctx.font = `600 ${Math.round(S * 0.024)}px Montserrat, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+      ctx.fillText(config.footer, S / 2, S * 0.85);
+      ctx.restore();
     }
-
-    // Divider line + subtle bottom descriptor inside the box
-    ctx.fillStyle = 'rgba(22, 171, 164, 0.55)';
-    ctx.fillRect(S * 0.42, S * 0.78, S * 0.16, 2);
-
-    ctx.fillStyle = '#C9C5BC';
-    ctx.font = `600 ${Math.round(S * 0.024)}px Montserrat, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-    ctx.fillText(config.footer, S / 2, S * 0.85);
-    ctx.restore();
 
     texture.needsUpdate = true;
   };
@@ -568,7 +602,6 @@ function createCapFace(
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, S, S);
 
-    // Subtle starry digital micro-dots on top face (like CRYPTIO's "ART" top face)
     const grid = S / 8;
     ctx.fillStyle = 'rgba(22, 171, 164, 0.28)';
     for (let x = 1; x < 8; x++) {
@@ -583,7 +616,6 @@ function createCapFace(
     drawCornerBrackets(ctx, S);
 
     if (isTop) {
-      // Centered symmetric REAL LOOM woven mark on the top face (looks sharp from all 4 cube rotations)
       drawEmblemMark(ctx, S / 2, S / 2, S * 0.36, time);
     }
 
@@ -594,12 +626,111 @@ function createCapFace(
   return { canvas, ctx, texture, draw };
 }
 
-// Computes smooth dwell-and-turn yaw angle (0 -> -90° -> -180° -> -270°) aligned with the 4 beats
+function createQuadrantPlaneGeometry(col: 0 | 1, row: 0 | 1): THREE.PlaneGeometry {
+  const geo = new THREE.PlaneGeometry(1, 1);
+  const uv = geo.attributes.uv;
+  const u0 = col * 0.5;
+  const v0 = row * 0.5;
+  for (let i = 0; i < uv.count; i++) {
+    uv.setXY(i, u0 + uv.getX(i) * 0.5, v0 + uv.getY(i) * 0.5);
+  }
+  uv.needsUpdate = true;
+  return geo;
+}
+
+function buildCubeTileSlots(cubeSize: number, tileThickness: number): CubeTileSlot[] {
+  const half = cubeSize / 2;
+  const quarter = cubeSize / 4;
+  const faceCenterOffset = half - tileThickness / 2;
+
+  // Matches BoxGeometry face order cleanly: 0:+Z(Act1), 1:+X(Act2), 2:-Z(Act3), 3:-X(Peek), 4:+Y(Top), 5:-Y(Bottom)
+  const faceSpecs: ReadonlyArray<{
+    readonly euler: THREE.Euler;
+    readonly normal: THREE.Vector3;
+  }> = [
+    { euler: new THREE.Euler(0, 0, 0), normal: new THREE.Vector3(0, 0, 1) },
+    { euler: new THREE.Euler(0, Math.PI / 2, 0), normal: new THREE.Vector3(1, 0, 0) },
+    { euler: new THREE.Euler(0, Math.PI, 0), normal: new THREE.Vector3(0, 0, -1) },
+    { euler: new THREE.Euler(0, -Math.PI / 2, 0), normal: new THREE.Vector3(-1, 0, 0) },
+    { euler: new THREE.Euler(-Math.PI / 2, 0, 0), normal: new THREE.Vector3(0, 1, 0) },
+    { euler: new THREE.Euler(Math.PI / 2, 0, 0), normal: new THREE.Vector3(0, -1, 0) },
+  ];
+
+  const slots: CubeTileSlot[] = [];
+  faceSpecs.forEach((spec, faceIndex) => {
+    const faceQuat = new THREE.Quaternion().setFromEuler(spec.euler);
+    const cols: readonly (0 | 1)[] = [0, 1];
+    const rows: readonly (0 | 1)[] = [0, 1];
+    for (const row of rows) {
+      for (const col of cols) {
+        const localInFace = new THREE.Vector3(
+          (col === 0 ? -1 : 1) * quarter,
+          (row === 0 ? -1 : 1) * quarter,
+          faceCenterOffset
+        );
+        const localPos = localInFace.applyQuaternion(faceQuat);
+        slots.push({
+          faceIndex,
+          col,
+          row,
+          localPos,
+          localQuat: faceQuat.clone(),
+          faceNormal: spec.normal.clone(),
+        });
+      }
+    }
+  });
+
+  return slots;
+}
+
+// Pairs the 24 cube tiles 1-to-1 with the 24 REAL LOOM bars by nearest spatial proximity at the Act 3 break angle
+function pairTilesToBars(
+  tiles: readonly CubeTileSlot[],
+  bars: readonly EmblemBar[],
+  unit: number
+): Array<{ readonly tile: CubeTileSlot; readonly bar: EmblemBar; readonly barIndex: number }> {
+  const breakCubeQuat = new THREE.Quaternion()
+    .setFromEuler(new THREE.Euler(0.27, 0, 0))
+    .multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -Math.PI - 0.26, 0)));
+
+  const tileWorldAtBreak = tiles.map((t) => t.localPos.clone().applyQuaternion(breakCubeQuat));
+
+  // Assign the 3 hero teal bars first so they burst straight from the prominent front-facing Act 3 / top tiles
+  const barIndices = bars.map((_, i) => i).sort((a, b) => Number(bars[b][5]) - Number(bars[a][5]));
+  const usedTiles = new Set<number>();
+  const paired: Array<{ readonly tile: CubeTileSlot; readonly bar: EmblemBar; readonly barIndex: number }> = [];
+
+  for (const barIndex of barIndices) {
+    const bar = bars[barIndex];
+    const [x, y, w, h, zOff] = bar;
+    const barPos = new THREE.Vector3((x + w / 2 - 50) * unit, -(y + h / 2 - 50) * unit, zOff);
+
+    let bestTileIdx = -1;
+    let bestScore = Infinity;
+    for (let ti = 0; ti < tiles.length; ti++) {
+      if (usedTiles.has(ti)) continue;
+      const distSq = tileWorldAtBreak[ti].distanceToSquared(barPos);
+      // Slight preference for front-facing tiles when assigning teal signature bars
+      const frontBonus = bar[5] && tileWorldAtBreak[ti].z > 0 ? -0.9 : 0;
+      const score = distSq + frontBonus;
+      if (score < bestScore) {
+        bestScore = score;
+        bestTileIdx = ti;
+      }
+    }
+    usedTiles.add(bestTileIdx);
+    paired.push({ tile: tiles[bestTileIdx], bar, barIndex });
+  }
+
+  return paired;
+}
+
+// Dwell-and-turn across Acts 1 (0°) -> Act 2 (-90°) -> Act 3 (-180°), then hold steady as the cube breaks into the 3D logo
 function computeCubeTurnIndex(p: number): number {
   const step1 = smoothstep(0.19, 0.32, p);
   const step2 = smoothstep(0.46, 0.59, p);
-  const step3 = smoothstep(0.72, 0.86, p);
-  return step1 + step2 + step3;
+  return step1 + step2;
 }
 
 function disposeObjectResources(root: THREE.Object3D): void {
@@ -640,8 +771,8 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   const beats: readonly StoryBeat[] = [
     { el: beatEls[0], start: -0.02, peakIn: 0.0, peakOut: 0.19, end: 0.26 },
     { el: beatEls[1], start: 0.24, peakIn: 0.31, peakOut: 0.46, end: 0.53 },
-    { el: beatEls[2], start: 0.51, peakIn: 0.58, peakOut: 0.72, end: 0.79 },
-    { el: beatEls[3], start: 0.77, peakIn: 0.85, peakOut: 1.02, end: 1.08 },
+    { el: beatEls[2], start: 0.51, peakIn: 0.58, peakOut: 0.71, end: 0.78 },
+    { el: beatEls[3], start: 0.77, peakIn: 0.86, peakOut: 1.02, end: 1.08 },
   ];
 
   let lastNotifiedBeat = prefersReducedMotion ? 3 : 0;
@@ -735,11 +866,11 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   camera.position.set(0, 0.35, isMobile ? 8.2 : 8.1);
   camera.lookAt(0, -0.32, 0);
 
-  // Studio lights for crisp specular depth on the cube edges
-  const ambientLight = new THREE.AmbientLight(0xffffff, 0.82);
+  // Studio lights
+  const ambientLight = new THREE.AmbientLight(0xffffff, 0.85);
   scene.add(ambientLight);
 
-  const keyLight = new THREE.DirectionalLight(0xf3f0e9, 1.35);
+  const keyLight = new THREE.DirectionalLight(0xf3f0e9, 1.45);
   keyLight.position.set(4.5, 6.5, 7.0);
   scene.add(keyLight);
 
@@ -762,22 +893,22 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   const colAqua = new THREE.Color(0x7ef7f0);
   const colBeige = new THREE.Color(0xd8c3a5);
 
-  let idx = 0;
+  let waveIdx = 0;
   for (let r = 0; r < waveRows; r++) {
     const v = r / (waveRows - 1) - 0.5;
     for (let c = 0; c < waveCols; c++) {
       const u = c / (waveCols - 1) - 0.5;
-      const i3 = idx * 3;
+      const i3 = waveIdx * 3;
       wavePos[i3] = u * 9.8;
       wavePos[i3 + 1] = -0.35 + v * 2.2;
       wavePos[i3 + 2] = -3.4 + v * 2.8;
-      wavePhase[idx] = r * 0.28 + c * 0.06;
+      wavePhase[waveIdx] = r * 0.28 + c * 0.06;
 
       const mixCol = r % 5 === 0 ? colBeige : c % 3 === 0 ? colAqua : colTeal;
       waveCol[i3] = mixCol.r;
       waveCol[i3 + 1] = mixCol.g;
       waveCol[i3 + 2] = mixCol.b;
-      idx++;
+      waveIdx++;
     }
   }
 
@@ -803,119 +934,87 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   );
   scene.add(wavePoints);
 
-  // 2. Dynamic Text-Mapped 3D Cube Faces (1024px desktop / 512px mobile for razor-sharp body copy)
+  // 2. Dynamic 1024px Animated Textures for the 6 Cube Faces
   const maxAniso = renderer.capabilities.getMaxAnisotropy();
   const faceRes = isMobile ? 512 : 1024;
 
   const faceAct1 = createSideFace(SIDE_FACES[0], maxAniso, faceRes);
   const faceAct2 = createSideFace(SIDE_FACES[1], maxAniso, faceRes);
   const faceAct3 = createSideFace(SIDE_FACES[2], maxAniso, faceRes);
-  const faceAct4 = createSideFace(SIDE_FACES[3], maxAniso, faceRes);
+  const facePeek = createSideFace(SIDE_FACES[3], maxAniso, faceRes);
   const faceTop = createCapFace(true, maxAniso, faceRes);
   const faceBottom = createCapFace(false, maxAniso, faceRes);
-  const allFaces: readonly AnimatedFace[] = [
+
+  // Indexed to match CubeTileSlot.faceIndex: 0:+Z(Act1), 1:+X(Act2), 2:-Z(Act3), 3:-X(Peek), 4:+Y(Top), 5:-Y(Bottom)
+  const orderedFaces: readonly AnimatedFace[] = [
     faceAct1,
     faceAct2,
     faceAct3,
-    faceAct4,
+    facePeek,
     faceTop,
     faceBottom,
   ];
 
-  // BoxGeometry material order: [+X (Right=Act2), -X (Left=Act4), +Y (Top), -Y (Bottom), +Z (Front=Act1), -Z (Back=Act3)]
-  const cubeFaceTextures = [
-    faceAct2.texture,
-    faceAct4.texture,
-    faceTop.texture,
-    faceBottom.texture,
-    faceAct1.texture,
-    faceAct3.texture,
-  ];
-
+  // 3. Unified 24-Piece Fracturing Cube → Sculpted 3D REAL LOOM Emblem
   const cubeSize = 2.65;
-  const cubeGeo = new THREE.BoxGeometry(cubeSize, cubeSize, cubeSize);
-  const cubeMaterials = cubeFaceTextures.map(
-    (tex) =>
-      new THREE.MeshStandardMaterial({
-        map: tex,
-        emissiveMap: tex,
-        emissive: new THREE.Color(0xffffff),
-        emissiveIntensity: 0.42,
-        roughness: 0.22,
-        metalness: 0.2,
-        transparent: true,
-        opacity: 1,
-      })
-  );
-
-  // Glowing thin electric-teal edges hugging the cube seams (signature CRYPTIO Cinema4D detail)
-  const edgesGeo = new THREE.EdgesGeometry(cubeGeo);
-  const primaryEdgeMat = new THREE.LineBasicMaterial({
-    color: 0x5af3eb,
-    transparent: true,
-    opacity: 0.88,
-  });
-  const outerGlowEdgesGeo = new THREE.EdgesGeometry(
-    new THREE.BoxGeometry(cubeSize * 1.012, cubeSize * 1.012, cubeSize * 1.012)
-  );
-  const outerEdgeMat = new THREE.LineBasicMaterial({
-    color: 0x16aba4,
-    transparent: true,
-    opacity: 0.34,
-  });
-
-  // Main cube hierarchy: outer tilt -> inner Y spin (zero gimbal wobble!)
-  const cubeTiltGroup = new THREE.Group();
-  const cubeSpinGroup = new THREE.Group();
-  const mainCubeMesh = new THREE.Mesh(cubeGeo, cubeMaterials);
-  const mainEdges = new THREE.LineSegments(edgesGeo, primaryEdgeMat);
-  const outerEdges = new THREE.LineSegments(outerGlowEdgesGeo, outerEdgeMat);
-  cubeSpinGroup.add(mainCubeMesh, mainEdges, outerEdges);
-  cubeTiltGroup.add(cubeSpinGroup);
-  scene.add(cubeTiltGroup);
-
-  // 3. Exact Cinema4D Glossy Floor Mirror Reflection underneath the cube
+  const tileThickness = 0.036;
+  const tileSize = cubeSize / 2;
   const yFloor = -1.62;
+  const UNIT = 0.033;
+
   const reflectionRoot = new THREE.Group();
   reflectionRoot.position.y = yFloor * 2;
   reflectionRoot.scale.set(1, -1, 1);
   scene.add(reflectionRoot);
 
-  const reflTiltGroup = new THREE.Group();
-  const reflSpinGroup = new THREE.Group();
-  const reflMaterials = cubeFaceTextures.map(
-    (tex) =>
-      new THREE.ShaderMaterial({
-        uniforms: {
-          uMap: { value: tex },
-          uFloorY: { value: yFloor },
-          uOpacityScale: { value: 1.0 },
-        },
-        vertexShader: REFL_VERTEX_SHADER,
-        fragmentShader: REFL_FRAGMENT_SHADER,
-        side: THREE.DoubleSide,
-        transparent: true,
-        depthWrite: false,
-      })
+  // Glowing outer wireframe seams around the intact cube (flare & snap away as the box cracks open)
+  const seamBoxGeo = new THREE.BoxGeometry(cubeSize, cubeSize, cubeSize);
+  const seamEdgesGeo = new THREE.EdgesGeometry(seamBoxGeo);
+  seamBoxGeo.dispose();
+  const primaryEdgeMat = new THREE.LineBasicMaterial({
+    color: 0x5af3eb,
+    transparent: true,
+    opacity: 0.88,
+  });
+  const outerSeamBoxGeo = new THREE.BoxGeometry(
+    cubeSize * 1.012,
+    cubeSize * 1.012,
+    cubeSize * 1.012
   );
-  const reflCubeMesh = new THREE.Mesh(cubeGeo, reflMaterials);
+  const outerSeamEdgesGeo = new THREE.EdgesGeometry(outerSeamBoxGeo);
+  outerSeamBoxGeo.dispose();
+  const outerEdgeMat = new THREE.LineBasicMaterial({
+    color: 0x16aba4,
+    transparent: true,
+    opacity: 0.34,
+  });
   const reflEdgeMat = new THREE.LineBasicMaterial({
     color: 0x16aba4,
     transparent: true,
     opacity: 0.2,
   });
-  const reflEdges = new THREE.LineSegments(edgesGeo, reflEdgeMat);
-  reflSpinGroup.add(reflCubeMesh, reflEdges);
-  reflTiltGroup.add(reflSpinGroup);
-  reflectionRoot.add(reflTiltGroup);
 
-  // 3b. Act 4: Real Sculpted 3D Extruded REAL LOOM Emblem (Dark Charcoal + Bright Extruded Teal)
-  const logoGroup = new THREE.Group();
-  scene.add(logoGroup);
+  const cubeSeamGroup = new THREE.Group();
+  cubeSeamGroup.add(
+    new THREE.LineSegments(seamEdgesGeo, primaryEdgeMat),
+    new THREE.LineSegments(outerSeamEdgesGeo, outerEdgeMat)
+  );
+  scene.add(cubeSeamGroup);
 
-  const reflLogoGroup = new THREE.Group();
-  reflectionRoot.add(reflLogoGroup);
+  const reflSeamGroup = new THREE.Group();
+  reflSeamGroup.add(new THREE.LineSegments(seamEdgesGeo, reflEdgeMat));
+  reflectionRoot.add(reflSeamGroup);
 
+  // Shared unit cube geometry + 4 UV-remapped quadrant skins (reused across all 24 pieces)
+  const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+  const quadrantGeos: Record<string, THREE.PlaneGeometry> = {
+    '0-0': createQuadrantPlaneGeometry(0, 0),
+    '1-0': createQuadrantPlaneGeometry(1, 0),
+    '0-1': createQuadrantPlaneGeometry(0, 1),
+    '1-1': createQuadrantPlaneGeometry(1, 1),
+  };
+
+  // Sculpted 3D REAL LOOM bar materials (exact dark-charcoal & bright extruded teal from reference)
   const matCharcoal3D = new THREE.MeshStandardMaterial({
     color: 0x26282c,
     emissive: 0x0b0c0f,
@@ -932,55 +1031,106 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     roughness: 0.26,
   });
 
-  const matReflCharcoal3D = new THREE.MeshBasicMaterial({
-    color: 0x232529,
-    side: THREE.DoubleSide,
-    transparent: true,
-    opacity: 0.22,
-    depthWrite: false,
-  });
+  const tileSlots = buildCubeTileSlots(cubeSize, tileThickness);
+  const pairedPieces = pairTilesToBars(tileSlots, EMBLEM_3D_BARS, UNIT);
 
-  const matReflTeal3D = new THREE.MeshBasicMaterial({
-    color: 0x16aba4,
-    side: THREE.DoubleSide,
-    transparent: true,
-    opacity: 0.26,
-    depthWrite: false,
-  });
-
-  const UNIT = 0.033;
-  const logoPieces: LogoPieceEntry[] = EMBLEM_3D_BARS.map(([x, y, w, h, zOff, isTeal], idx) => {
+  const pieces: MorphPiece[] = pairedPieces.map(({ tile, bar }, idx) => {
+    const [x, y, w, h, zOff, isTeal] = bar;
     const depth = isTeal ? 0.24 : 0.18;
-    const geo = new THREE.BoxGeometry(w * UNIT, h * UNIT, depth);
-    const mesh = new THREE.Mesh(geo, isTeal ? matTeal3D : matCharcoal3D);
-    const reflMesh = new THREE.Mesh(geo, isTeal ? matReflTeal3D : matReflCharcoal3D);
+    const faceTex = orderedFaces[tile.faceIndex].texture;
+    const quadGeo = quadrantGeos[`${tile.col}-${tile.row}`];
 
-    const targetPos = new THREE.Vector3(
+    // Main morphing piece: solid 3D bar body + textured quadrant skin flush on +Z
+    const root = new THREE.Group();
+    const bodyMesh = new THREE.Mesh(unitBoxGeo, isTeal ? matTeal3D : matCharcoal3D);
+
+    const skinMat = new THREE.MeshStandardMaterial({
+      map: faceTex,
+      emissiveMap: faceTex,
+      emissive: new THREE.Color(0xffffff),
+      emissiveIntensity: 0.42,
+      roughness: 0.22,
+      metalness: 0.2,
+      transparent: true,
+      opacity: 1,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const skinMesh = new THREE.Mesh(quadGeo, skinMat);
+    skinMesh.position.z = 0.502;
+    root.add(bodyMesh, skinMesh);
+    scene.add(root);
+
+    // Mirrored twin inside reflectionRoot with world-space vertical floor fade
+    const reflRoot = new THREE.Group();
+    const reflBodyMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(isTeal ? 0x16aba4 : 0x222428) },
+        uFloorY: { value: yFloor },
+        uOpacity: { value: 0 },
+      },
+      vertexShader: REFL_SOLID_VERTEX,
+      fragmentShader: REFL_SOLID_FRAGMENT,
+      side: THREE.DoubleSide,
+      transparent: true,
+      depthWrite: false,
+    });
+    const reflBodyMesh = new THREE.Mesh(unitBoxGeo, reflBodyMat);
+
+    const reflSkinMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: faceTex },
+        uFloorY: { value: yFloor },
+        uOpacityScale: { value: 1.0 },
+      },
+      vertexShader: REFL_SKIN_VERTEX,
+      fragmentShader: REFL_SKIN_FRAGMENT,
+      side: THREE.DoubleSide,
+      transparent: true,
+      depthWrite: false,
+    });
+    const reflSkinMesh = new THREE.Mesh(quadGeo, reflSkinMat);
+    reflSkinMesh.position.z = 0.502;
+    reflRoot.add(reflBodyMesh, reflSkinMesh);
+    reflectionRoot.add(reflRoot);
+
+    const logoLocalPos = new THREE.Vector3(
       (x + w / 2 - 50) * UNIT,
       -(y + h / 2 - 50) * UNIT,
       zOff
     );
+    const logoScale = new THREE.Vector3(w * UNIT, h * UNIT, depth);
 
-    const dirAngle = (idx / EMBLEM_3D_BARS.length) * Math.PI * 2;
-    const startPos = new THREE.Vector3(
-      targetPos.x + Math.cos(dirAngle) * 2.2,
-      targetPos.y + Math.sin(dirAngle) * 1.9,
-      targetPos.z - 2.4 + (idx % 3) * 0.8
-    );
+    // Deterministic organic crack stagger & tumble axis per shard
+    const angle = (idx / pairedPieces.length) * Math.PI * 2;
+    const tumbleAxis = new THREE.Vector3(
+      Math.cos(angle) * 0.7,
+      Math.sin(angle * 1.3),
+      Math.sin(angle) * 0.45
+    ).normalize();
 
-    mesh.position.copy(startPos);
-    mesh.scale.setScalar(0.001);
-    reflMesh.position.copy(startPos);
-    reflMesh.scale.setScalar(0.001);
-    logoGroup.add(mesh);
-    reflLogoGroup.add(reflMesh);
-
-    return { mesh, reflMesh, targetPos, startPos };
+    return {
+      root,
+      bodyMesh,
+      skinMesh,
+      skinMat,
+      reflRoot,
+      reflBodyMat,
+      reflSkinMesh,
+      reflSkinMat,
+      tile,
+      logoLocalPos,
+      logoScale,
+      isTeal,
+      stagger: (idx % 6) * 0.018 + (isTeal ? 0.025 : 0),
+      explodeDist: 0.72 + (idx % 5) * 0.14,
+      tumbleAxis,
+      tumbleSign: idx % 2 === 0 ? 1 : -1,
+    };
   });
-  logoGroup.visible = false;
-  reflLogoGroup.visible = false;
 
-  // Soft glossy glow pool sitting directly on the floor plane under the cube
+  // Soft glossy glow pool sitting directly on the floor plane
   const poolCanvas = document.createElement('canvas');
   poolCanvas.width = 256;
   poolCanvas.height = 256;
@@ -1007,16 +1157,15 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   floorPool.position.set(0, yFloor + 0.02, 0);
   scene.add(floorPool);
 
-  // Re-render all faces once Montserrat font finishes loading
   if ('fonts' in document) {
     void document.fonts.ready.then(() => {
       if (!destroyed) {
-        allFaces.forEach((f) => f.draw(0));
+        orderedFaces.forEach((f) => f.draw(0));
       }
     });
   }
 
-  // 4. Scroll Choreography & Pointer Tilt
+  // 4. Scroll Choreography & Pointer Parallax
   let targetProgress = prefersReducedMotion ? 0.96 : 0;
   let smoothProgress = targetProgress;
   let pointerX = 0;
@@ -1058,6 +1207,24 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   };
   window.addEventListener('pointermove', onPointerMove, { passive: true });
 
+  // Reusable scratch math objects (zero per-frame GC allocation)
+  const cubeOrigin = new THREE.Vector3();
+  const logoOrigin = new THREE.Vector3();
+  const tiltQuat = new THREE.Quaternion();
+  const spinQuat = new THREE.Quaternion();
+  const cubeQuat = new THREE.Quaternion();
+  const logoQuat = new THREE.Quaternion();
+  const eulerScratch = new THREE.Euler();
+
+  const posA = new THREE.Vector3();
+  const posB = new THREE.Vector3();
+  const posMid = new THREE.Vector3();
+  const worldNormal = new THREE.Vector3();
+  const quatA = new THREE.Quaternion();
+  const quatMid = new THREE.Quaternion();
+  const tumbleQuat = new THREE.Quaternion();
+  const scaleA = new THREE.Vector3(tileSize, tileSize, tileThickness);
+
   const clock = new THREE.Clock();
 
   const renderFrame = (elapsed: number): void => {
@@ -1069,93 +1236,150 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
 
     const p = smoothProgress;
 
-    // Redraw animated cube face textures at ~24fps to keep the GPU silk-smooth at 60fps
-    if (!prefersReducedMotion && elapsed - lastFaceRedraw > 0.042) {
+    // Redraw animated cube face textures while cube faces are visible
+    if (!prefersReducedMotion && p < 0.85 && elapsed - lastFaceRedraw > 0.042) {
       lastFaceRedraw = elapsed;
-      const activeIdx = Math.round(computeCubeTurnIndex(p));
-      // Always animate the visible active face, top face, and next adjacent face
-      allFaces[activeIdx]?.draw(elapsed);
-      allFaces[Math.min(3, activeIdx + 1)]?.draw(elapsed);
+      const activeIdx = Math.min(2, Math.round(computeCubeTurnIndex(p)));
+      orderedFaces[activeIdx]?.draw(elapsed);
+      orderedFaces[Math.min(3, activeIdx + 1)]?.draw(elapsed);
       faceTop.draw(elapsed);
     }
 
-    // Acts 1-3: 3D Cube with story copy inside each face; Act 4: Cube dissolves into sculpted 3D REAL LOOM emblem
-    const cubeFadeOut = 1 - smoothstep(0.71, 0.84, p);
-    const logoAppear = smoothstep(0.74, 0.91, p);
-
-    // Weightless Cinema4D float + crisp 90° dwell-and-turn spin across Acts 1 -> 3
+    // Cube parent pose (Acts 1–3)
     const floatY = prefersReducedMotion ? 0 : Math.sin(elapsed * 1.15) * 0.09;
-    const cubeY = 0.28 + floatY;
-    const turnIndex = computeCubeTurnIndex(p);
+    cubeOrigin.set(0, 0.28 + floatY, 0);
 
+    const turnIndex = computeCubeTurnIndex(p);
+    const preBreakTwist = smoothstep(0.68, 0.78, p) * 0.22;
     const baseTiltX =
       0.27 + (prefersReducedMotion ? 0 : Math.sin(elapsed * 0.7) * 0.025) + smoothPtrY * 0.11;
     const baseTiltZ = prefersReducedMotion ? 0 : Math.cos(elapsed * 0.65) * 0.02;
-    const spinYaw = -turnIndex * (Math.PI / 2) - 0.26 + smoothPtrX * 0.16;
+    const spinYaw = -turnIndex * (Math.PI / 2) - 0.26 - preBreakTwist + smoothPtrX * 0.16;
 
-    const showCube = cubeFadeOut > 0.01;
-    cubeTiltGroup.visible = showCube;
-    reflTiltGroup.visible = showCube;
-    if (showCube) {
-      const cubeScale = 0.72 + cubeFadeOut * 0.28;
-      cubeTiltGroup.position.set(0, cubeY, 0);
-      cubeTiltGroup.rotation.set(baseTiltX, 0, baseTiltZ);
-      cubeTiltGroup.scale.setScalar(cubeScale);
-      cubeSpinGroup.rotation.set(0, spinYaw, 0);
+    tiltQuat.setFromEuler(eulerScratch.set(baseTiltX, 0, baseTiltZ));
+    spinQuat.setFromEuler(eulerScratch.set(0, spinYaw, 0));
+    cubeQuat.copy(tiltQuat).multiply(spinQuat);
 
-      cubeMaterials.forEach((m) => {
-        m.opacity = cubeFadeOut;
-      });
-      primaryEdgeMat.opacity = (0.78 + Math.sin(elapsed * 1.6) * 0.14) * cubeFadeOut;
-      outerEdgeMat.opacity = 0.34 * cubeFadeOut;
+    // Logo parent pose (Act 4)
+    logoOrigin.set(0, 0.22 + floatY * 0.7, 0);
+    const logoRotY =
+      (prefersReducedMotion ? -0.14 : Math.sin(elapsed * 0.55) * 0.14 - 0.1) + smoothPtrX * 0.18;
+    const logoRotX =
+      (prefersReducedMotion ? 0.05 : Math.cos(elapsed * 0.45) * 0.045 + 0.04) + smoothPtrY * 0.1;
+    logoQuat.setFromEuler(eulerScratch.set(logoRotX, logoRotY, 0));
 
-      reflTiltGroup.position.copy(cubeTiltGroup.position);
-      reflTiltGroup.rotation.copy(cubeTiltGroup.rotation);
-      reflTiltGroup.scale.copy(cubeTiltGroup.scale);
-      reflSpinGroup.rotation.copy(cubeSpinGroup.rotation);
-      reflMaterials.forEach((m) => {
-        m.uniforms.uOpacityScale.value = cubeFadeOut;
-      });
-      reflEdgeMat.opacity = 0.2 * cubeFadeOut;
+    // Glowing cube seams flare briefly right as the box cracks, then dissolve cleanly
+    const seamFlare = smoothstep(0.66, 0.72, p) * (1 - smoothstep(0.72, 0.76, p));
+    const seamFade = 1 - smoothstep(0.7, 0.77, p);
+    const showSeams = seamFade > 0.01;
+    cubeSeamGroup.visible = showSeams;
+    reflSeamGroup.visible = showSeams;
+    if (showSeams) {
+      const seamBurstScale = 1 + (1 - seamFade) * 0.12;
+      cubeSeamGroup.position.copy(cubeOrigin);
+      cubeSeamGroup.quaternion.copy(cubeQuat);
+      cubeSeamGroup.scale.setScalar(seamBurstScale);
+
+      reflSeamGroup.position.copy(cubeOrigin);
+      reflSeamGroup.quaternion.copy(cubeQuat);
+      reflSeamGroup.scale.setScalar(seamBurstScale);
+
+      primaryEdgeMat.opacity =
+        Math.min(1, 0.78 + Math.sin(elapsed * 1.6) * 0.12 + seamFlare * 0.4) * seamFade;
+      outerEdgeMat.opacity = (0.34 + seamFlare * 0.45) * seamFade;
+      reflEdgeMat.opacity = 0.2 * seamFade;
     }
 
-    // Act 4: Sculpted 3D extruded dark-charcoal & teal REAL LOOM emblem weaves into lock-in
-    const showLogo = logoAppear > 0.005;
-    logoGroup.visible = showLogo;
-    reflLogoGroup.visible = showLogo;
-    if (showLogo) {
-      logoPieces.forEach((piece, idx) => {
-        const stagger = (idx / logoPieces.length) * 0.14;
-        const localT = smoothstep(0.72 + stagger * 0.55, 0.89 + stagger * 0.35, p);
-        const s = Math.max(0.001, localT);
-        piece.mesh.position.lerpVectors(piece.startPos, piece.targetPos, localT);
-        piece.mesh.rotation.x = (1 - localT) * 0.65;
-        piece.mesh.rotation.y = (1 - localT) * 0.85;
-        piece.mesh.scale.setScalar(s);
+    // Update all 24 unified cube-shard -> logo-bar pieces (ZERO separate popping objects!)
+    for (let i = 0; i < pieces.length; i++) {
+      const piece = pieces[i];
 
-        piece.reflMesh.position.copy(piece.mesh.position);
-        piece.reflMesh.rotation.copy(piece.mesh.rotation);
-        piece.reflMesh.scale.copy(piece.mesh.scale);
-      });
+      // Start pose: exact airtight quadrant on the glowing 3D cube
+      posA.copy(piece.tile.localPos).applyQuaternion(cubeQuat).add(cubeOrigin);
+      quatA.copy(cubeQuat).multiply(piece.tile.localQuat);
 
-      const logoY = 0.22 + floatY * 0.7;
-      const logoRotY =
-        (prefersReducedMotion ? -0.14 : Math.sin(elapsed * 0.55) * 0.14 - 0.1) +
-        smoothPtrX * 0.18;
-      const logoRotX =
-        (prefersReducedMotion ? 0.05 : Math.cos(elapsed * 0.45) * 0.045 + 0.04) +
-        smoothPtrY * 0.1;
+      // End pose: exact sculpted 3D bar in the REAL LOOM emblem
+      posB.copy(piece.logoLocalPos).applyQuaternion(logoQuat).add(logoOrigin);
 
-      logoGroup.position.set(0, logoY, 0);
-      logoGroup.rotation.set(logoRotX, logoRotY, 0);
-      reflLogoGroup.position.copy(logoGroup.position);
-      reflLogoGroup.rotation.copy(logoGroup.rotation);
+      // Per-piece break progress (0 = intact cube tile, 1 = locked 3D logo bar)
+      const m = smoothstep(0.7 + piece.stagger, 0.87 + piece.stagger * 0.75, p);
 
-      matReflCharcoal3D.opacity = 0.22 * logoAppear;
-      matReflTeal3D.opacity = 0.28 * logoAppear;
+      if (m <= 0.0001) {
+        // Locked cleanly into the solid airtight cube (zero edge overlap / zero teal bleed)
+        piece.root.position.copy(posA);
+        piece.root.quaternion.copy(quatA);
+        piece.root.scale.copy(scaleA);
+
+        piece.bodyMesh.visible = false;
+        piece.skinMesh.visible = true;
+        piece.skinMesh.scale.setScalar(1.002);
+        piece.skinMat.opacity = 1;
+
+        piece.reflRoot.position.copy(posA);
+        piece.reflRoot.quaternion.copy(quatA);
+        piece.reflRoot.scale.copy(scaleA);
+        piece.reflSkinMesh.visible = true;
+        piece.reflSkinMat.uniforms.uOpacityScale.value = 1;
+        piece.reflBodyMat.uniforms.uOpacity.value = 0;
+      } else if (m >= 0.9999) {
+        // Locked cleanly into the sculpted 3D REAL LOOM emblem
+        piece.root.position.copy(posB);
+        piece.root.quaternion.copy(logoQuat);
+        piece.root.scale.copy(piece.logoScale);
+
+        piece.bodyMesh.visible = true;
+        piece.skinMesh.visible = false;
+
+        piece.reflRoot.position.copy(posB);
+        piece.reflRoot.quaternion.copy(logoQuat);
+        piece.reflRoot.scale.copy(piece.logoScale);
+        piece.reflSkinMesh.visible = false;
+        piece.reflBodyMat.uniforms.uOpacity.value = piece.isTeal ? 0.32 : 0.24;
+      } else {
+        // Fracturing outward along face normal, flipping mid-air, and morphing proportions directly into logo bar!
+        piece.bodyMesh.visible = true;
+        piece.skinMesh.scale.setScalar(1.0);
+        worldNormal.copy(piece.tile.faceNormal).applyQuaternion(cubeQuat);
+        posMid
+          .copy(posA)
+          .lerp(posB, 0.42)
+          .addScaledVector(worldNormal, piece.explodeDist);
+
+        // Quadratic Bezier arc: posA -> posMid (cracked outward) -> posB (logo lock-in)
+        const inv = 1 - m;
+        piece.root.position
+          .set(0, 0, 0)
+          .addScaledVector(posA, inv * inv)
+          .addScaledVector(posMid, 2 * inv * m)
+          .addScaledVector(posB, m * m);
+
+        // Smooth orientation blend + sculptural mid-air flip that resolves cleanly at m=1
+        quatMid.copy(quatA).slerp(logoQuat, smoothstep(0.12, 0.92, m));
+        const flipAngle = Math.sin(m * Math.PI) * 1.35 * piece.tumbleSign;
+        tumbleQuat.setFromAxisAngle(piece.tumbleAxis, flipAngle);
+        piece.root.quaternion.copy(quatMid).multiply(tumbleQuat);
+
+        // First break off as a crisp square shard (0..0.18), then stretch & extrude into exact logo bar shape
+        const shapeT = smoothstep(0.16, 0.9, m);
+        piece.root.scale.lerpVectors(scaleA, piece.logoScale, shapeT);
+
+        // Fade front text skin away mid-flip so the sculpted dark-charcoal / extruded teal bar emerges cleanly
+        const skinAlpha = 1 - smoothstep(0.18, 0.56, m);
+        piece.skinMesh.visible = skinAlpha > 0.01;
+        piece.skinMat.opacity = skinAlpha;
+
+        // Mirror every fracturing & morphing shard in real time on the glossy floor!
+        piece.reflRoot.position.copy(piece.root.position);
+        piece.reflRoot.quaternion.copy(piece.root.quaternion);
+        piece.reflRoot.scale.copy(piece.root.scale);
+        piece.reflSkinMesh.visible = skinAlpha > 0.01;
+        piece.reflSkinMat.uniforms.uOpacityScale.value = skinAlpha;
+        piece.reflBodyMat.uniforms.uOpacity.value =
+          (1 - skinAlpha) * (piece.isTeal ? 0.32 : 0.24);
+      }
     }
 
-    // Ambient rim light sweep
+    // Ambient rim light motion
     tealRimLight.position.x = -3.8 + Math.sin(elapsed * 0.7) * 1.4;
     beigeRimLight.position.y = -1.0 + Math.cos(elapsed * 0.6) * 1.0;
 
@@ -1187,7 +1411,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   };
 
   if (prefersReducedMotion) {
-    allFaces.forEach((f) => f.draw(0));
+    orderedFaces.forEach((f) => f.draw(0));
     renderFrame(0);
   } else {
     animate();
