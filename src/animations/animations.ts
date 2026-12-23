@@ -88,7 +88,7 @@ export function initPortfolioAnimations(
             ease: 'sine.inOut',
             yoyo: true,
             repeat: -1,
-            delay: isFineDesktop ? 0.5 + i * 0.18 : i * 0.2,
+            delay: isFineDesktop ? 0.95 + i * 0.14 : i * 0.2,
           })
         );
       });
@@ -97,10 +97,10 @@ export function initPortfolioAnimations(
         const hero = document.getElementById('home');
         const cluster = document.getElementById('hero-cluster');
         if (hero && cluster) {
-          const rotY = gsap.quickTo(cluster, 'rotateY', { duration: 0.45, ease: 'power2.out' });
-          const rotX = gsap.quickTo(cluster, 'rotateX', { duration: 0.45, ease: 'power2.out' });
-          const moveX = gsap.quickTo(cluster, 'x', { duration: 0.45, ease: 'power2.out' });
-          const moveY = gsap.quickTo(cluster, 'y', { duration: 0.45, ease: 'power2.out' });
+          const rotY = gsap.quickTo(cluster, 'rotateY', { duration: 0.7, ease: 'power3.out' });
+          const rotX = gsap.quickTo(cluster, 'rotateX', { duration: 0.7, ease: 'power3.out' });
+          const moveX = gsap.quickTo(cluster, 'x', { duration: 0.7, ease: 'power3.out' });
+          const moveY = gsap.quickTo(cluster, 'y', { duration: 0.7, ease: 'power3.out' });
 
           const onPointerMove = (e: PointerEvent): void => {
             const rect = hero.getBoundingClientRect();
@@ -276,7 +276,7 @@ export function initPortfolioAnimations(
           trigger: stage,
           start: 'top 72px',
           end: 'bottom bottom',
-          scrub: 0.25,
+          scrub: 0.85,
           animation: tl,
           onUpdate: (self) => {
             const idx = self.progress < 0.34 ? 0 : self.progress < 0.72 ? 1 : 2;
@@ -305,7 +305,7 @@ export function initPortfolioAnimations(
               trigger: card,
               start: 'top 90%',
               end: 'top 55%',
-              scrub: true,
+              scrub: 0.6,
             },
           }
         );
@@ -315,8 +315,8 @@ export function initPortfolioAnimations(
     // 3. Team card 8° pointer tilt (fine pointer only)
     if (!reducedMotion && canHoverFine) {
       root.querySelectorAll<HTMLElement>('[data-tilt-card]').forEach((card) => {
-        const rx = gsap.quickTo(card, 'rotateX', { duration: 0.28, ease: 'power2.out' });
-        const ry = gsap.quickTo(card, 'rotateY', { duration: 0.28, ease: 'power2.out' });
+        const rx = gsap.quickTo(card, 'rotateX', { duration: 0.55, ease: 'power3.out' });
+        const ry = gsap.quickTo(card, 'rotateY', { duration: 0.55, ease: 'power3.out' });
 
         const onPointerMove = (e: PointerEvent): void => {
           if (e.pointerType === 'touch') return;
@@ -377,7 +377,7 @@ export function initPortfolioAnimations(
 
     activeTrip = gsap.to(window, {
       duration,
-      ease: 'power2.inOut',
+      ease: 'power3.inOut',
       scrollTo: { y: targetY, autoKill: false },
       onUpdate: () => {
         ScrollTrigger.update();
@@ -398,12 +398,40 @@ export function initPortfolioAnimations(
     if (!stage) return;
     const stop = STAGE_STEP_STOPS[idx];
     if (stop === undefined) return;
-    const navH = 72;
+    cancelTrip();
+
+    const navbar = document.querySelector<HTMLElement>('[data-navbar]');
+    const navH = navbar?.getBoundingClientRect().height || 72;
     const stageTop = stage.getBoundingClientRect().top + window.scrollY - navH;
     const scrollable = Math.max(0, stage.offsetHeight - window.innerHeight + navH);
-    window.scrollTo({
-      top: Math.round(stageTop + scrollable * stop),
-      behavior: 'smooth',
+    const targetY = Math.round(stageTop + scrollable * stop);
+
+    if (reducedMotion) {
+      window.scrollTo({ top: targetY, behavior: 'auto' });
+      return;
+    }
+
+    const interrupt = (): void => cancelTrip();
+    window.addEventListener('wheel', interrupt, { passive: true, once: true });
+    window.addEventListener('touchstart', interrupt, { passive: true, once: true });
+    clearInterrupt = () => {
+      window.removeEventListener('wheel', interrupt);
+      window.removeEventListener('touchstart', interrupt);
+    };
+
+    activeTrip = gsap.to(window, {
+      duration: 0.9,
+      ease: 'power3.inOut',
+      scrollTo: { y: targetY, autoKill: false },
+      onUpdate: () => {
+        ScrollTrigger.update();
+        projectSync?.();
+      },
+      onComplete: () => {
+        cancelTrip();
+        ScrollTrigger.update();
+        projectSync?.();
+      },
     });
   };
 

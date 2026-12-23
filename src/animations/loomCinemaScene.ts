@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
+import { ScrollToPlugin } from 'gsap/ScrollToPlugin';
 
-gsap.registerPlugin(ScrollTrigger);
+gsap.registerPlugin(ScrollTrigger, ScrollToPlugin);
 
 export interface LoomCinemaElements {
   readonly section: HTMLElement;
@@ -15,6 +16,7 @@ export interface LoomCinemaElements {
 
 export interface LoomCinemaController {
   readonly goToBeat: (beatIndex: number) => void;
+  readonly scrollToHero: () => void;
   readonly destroy: () => void;
 }
 
@@ -24,6 +26,10 @@ interface StoryBeat {
   readonly peakIn: number;
   readonly peakOut: number;
   readonly end: number;
+  lastAlpha: number;
+  lastY: number;
+  lastInteractive: boolean | null;
+  lastHidden: boolean | null;
 }
 
 interface FaceConfig {
@@ -36,11 +42,9 @@ interface FaceConfig {
   readonly tintSecondary: string;
 }
 
-interface AnimatedFace {
-  readonly canvas: HTMLCanvasElement;
-  readonly ctx: CanvasRenderingContext2D;
+interface StaticFace {
   readonly texture: THREE.CanvasTexture;
-  readonly draw: (time: number) => void;
+  readonly redraw: () => void;
 }
 
 type EmblemBar = readonly [
@@ -53,7 +57,7 @@ type EmblemBar = readonly [
 ];
 
 interface CubeTileSlot {
-  readonly faceIndex: number; // 0: +Z (Act1), 1: +X (Act2), 2: -Z (Act3), 3: -X (Peek), 4: +Y (Top), 5: -Y (Bottom)
+  readonly faceIndex: number;
   readonly col: 0 | 1;
   readonly row: 0 | 1;
   readonly localPos: THREE.Vector3;
@@ -65,7 +69,7 @@ interface MorphPiece {
   readonly root: THREE.Group;
   readonly bodyMesh: THREE.Mesh;
   readonly skinMesh: THREE.Mesh;
-  readonly skinMat: THREE.MeshStandardMaterial;
+  readonly skinMat: THREE.ShaderMaterial;
   readonly reflRoot: THREE.Group;
   readonly reflBodyMat: THREE.ShaderMaterial;
   readonly reflSkinMesh: THREE.Mesh;
@@ -80,10 +84,10 @@ interface MorphPiece {
   readonly tumbleSign: number;
 }
 
-// Scroll progress anchors for each clickable pagination dot
-const BEAT_SCROLL_STOPS = [0.0, 0.38, 0.65, 0.96] as const;
+// Scroll progress anchors for each clickable pagination dot (centered in each act's dwell plateau)
+const BEAT_SCROLL_STOPS = [0.0, 0.35, 0.59, 0.96] as const;
 
-// Exact 24 non-overlapping bars of the REAL LOOM woven mark (all flush on z = 0 so top/bottom edges align cleanly in perspective)
+// Exact 24 non-overlapping bars of the REAL LOOM woven mark (all flush on z = 0)
 const EMBLEM_3D_BARS: readonly EmblemBar[] = [
   // Outer left corner brackets (non-overlapping L-splits) & center notch
   [12, 4, 14, 10, 0.0, false],
@@ -110,7 +114,7 @@ const EMBLEM_3D_BARS: readonly EmblemBar[] = [
   [4, 58, 22, 9, 0.0, false],
   [44, 58, 25, 9, 0.0, false],
   [85, 58, 15, 9, 0.0, false],
-  // Signature extruded teal horizontal & continuous vertical strands (exact same Z-plane for flush top/bottom alignment)
+  // Signature extruded teal horizontal & continuous vertical strands
   [4, 36, 65, 9, 0.0, true],
   [85, 36, 15, 9, 0.0, true],
   [72, 4, 10, 92, 0.0, true],
@@ -155,6 +159,52 @@ const SIDE_FACES: readonly FaceConfig[] = [
   },
 ];
 
+// GPU-accelerated cube face skin shader: renders crisp pre-baked texture + silky 120fps glass sheen with ZERO CPU redraws
+const SKIN_VERTEX_SHADER = /* glsl */ `
+  varying vec2 vUv;
+  varying vec3 vWorldNormal;
+  varying vec3 vViewDir;
+
+  void main() {
+    vUv = uv;
+    vec4 worldPos = modelMatrix * vec4(position, 1.0);
+    vWorldNormal = normalize(mat3(modelMatrix) * normal);
+    vViewDir = normalize(cameraPosition - worldPos.xyz);
+    gl_Position = projectionMatrix * viewMatrix * worldPos;
+  }
+`;
+
+const SKIN_FRAGMENT_SHADER = /* glsl */ `
+  uniform sampler2D uMap;
+  uniform float uTime;
+  uniform float uOpacity;
+
+  varying vec2 vUv;
+  varying vec3 vWorldNormal;
+  varying vec3 vViewDir;
+
+  void main() {
+    vec4 tex = texture2D(uMap, vUv);
+
+    // Subtle directional depth shading + silky GPU specular sweep (zero texture uploads!)
+    vec3 n = normalize(vWorldNormal);
+    vec3 lightDir = normalize(vec3(0.42, 0.55, 0.72));
+    float diff = 0.86 + 0.18 * max(dot(n, lightDir), 0.0);
+
+    // Soft animated diagonal glass sheen gliding across the face
+    float diag = vUv.x * 0.78 + vUv.y * 0.62;
+    float sweepPos = fract(uTime * 0.12) * 2.2 - 0.5;
+    float sheen = exp(-pow((diag - sweepPos) * 5.5, 2.0)) * 0.075;
+
+    // Gentle breathing teal rim fresnel
+    float fresnel = pow(1.0 - max(dot(n, normalize(vViewDir)), 0.0), 3.0);
+    vec3 rimGlow = vec3(0.086, 0.671, 0.643) * fresnel * (0.14 + 0.04 * sin(uTime * 1.2));
+
+    vec3 color = tex.rgb * diff + vec3(0.45, 0.92, 0.89) * sheen + rimGlow;
+    gl_FragColor = vec4(color, uOpacity);
+  }
+`;
+
 // Subtle undulating dotted particle-wave ribbon behind the cube & emblem
 const WAVE_VERTEX_SHADER = /* glsl */ `
   uniform float uTime;
@@ -168,19 +218,19 @@ const WAVE_VERTEX_SHADER = /* glsl */ `
 
   void main() {
     vec3 pos = position;
-    float wave1 = sin(pos.x * 0.72 + uTime * 0.55 + aPhase) * 0.52;
-    float wave2 = cos(pos.z * 0.85 - uTime * 0.42 + pos.x * 0.35) * 0.34;
+    float wave1 = sin(pos.x * 0.72 + uTime * 0.5 + aPhase) * 0.48;
+    float wave2 = cos(pos.z * 0.85 - uTime * 0.38 + pos.x * 0.35) * 0.32;
     pos.y += wave1 + wave2;
 
     vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
     gl_Position = projectionMatrix * mvPos;
 
     float edgeFade = 1.0 - smoothstep(2.4, 5.2, abs(pos.x));
-    float crest = 0.5 + 0.5 * sin(pos.x * 0.72 + uTime * 0.55 + aPhase);
-    gl_PointSize = (1.6 + crest * 1.4) * uPixelRatio;
+    float crest = 0.5 + 0.5 * sin(pos.x * 0.72 + uTime * 0.5 + aPhase);
+    gl_PointSize = (1.6 + crest * 1.35) * uPixelRatio;
 
     vColor = aColor;
-    vAlpha = edgeFade * (0.2 + crest * 0.32);
+    vAlpha = edgeFade * (0.2 + crest * 0.3);
   }
 `;
 
@@ -259,10 +309,16 @@ function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value));
 }
 
-function smoothstep(edge0: number, edge1: number, x: number): number {
+// C2-continuous quintic smootherstep (zero acceleration snap at start & end!)
+function smootherstep(edge0: number, edge1: number, x: number): number {
   if (edge0 === edge1) return x < edge0 ? 0 : 1;
   const t = clamp01((x - edge0) / (edge1 - edge0));
-  return t * t * (3 - 2 * t);
+  return t * t * t * (t * (t * 6 - 15) + 10);
+}
+
+// Frame-rate-independent exponential damping (identical silky feel on 60Hz, 120Hz, 144Hz)
+function damp(current: number, target: number, lambda: number, dt: number): number {
+  return current + (target - current) * (1 - Math.exp(-lambda * dt));
 }
 
 function getNavHeight(): number {
@@ -274,8 +330,7 @@ function drawEmblemMark(
   ctx: CanvasRenderingContext2D,
   centerX: number,
   centerY: number,
-  size: number,
-  glowPhase: number
+  size: number
 ): void {
   const scale = size / 100;
   const originX = centerX - size / 2;
@@ -291,7 +346,7 @@ function drawEmblemMark(
     if (isTeal) {
       ctx.fillStyle = '#16ABA4';
       ctx.shadowColor = 'rgba(22, 171, 164, 0.55)';
-      ctx.shadowBlur = 10 + Math.sin(glowPhase * 1.8) * 4;
+      ctx.shadowBlur = 12;
       ctx.fillRect(rx, ry, rw, rh);
     } else {
       ctx.fillStyle = '#2B2D32';
@@ -415,7 +470,8 @@ function drawStyledParagraph(
   ctx.restore();
 }
 
-function createSideFace(config: FaceConfig, maxAnisotropy: number, resolution: number): AnimatedFace {
+// Pre-bakes each face texture ONCE (zero per-frame GPU texture upload stalls!)
+function createSideFace(config: FaceConfig, maxAnisotropy: number, resolution: number): StaticFace {
   const canvas = document.createElement('canvas');
   canvas.width = resolution;
   canvas.height = resolution;
@@ -427,8 +483,10 @@ function createSideFace(config: FaceConfig, maxAnisotropy: number, resolution: n
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = Math.min(8, maxAnisotropy);
+  texture.generateMipmaps = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
 
-  const draw = (time: number): void => {
+  const redraw = (): void => {
     const S = resolution;
     ctx.clearRect(0, 0, S, S);
 
@@ -439,17 +497,13 @@ function createSideFace(config: FaceConfig, maxAnisotropy: number, resolution: n
     ctx.fillStyle = baseGrad;
     ctx.fillRect(0, 0, S, S);
 
-    const gx1 = S * (0.28 + Math.sin(time * 0.55) * 0.14);
-    const gy1 = S * (0.3 + Math.cos(time * 0.45) * 0.12);
-    const aura1 = ctx.createRadialGradient(gx1, gy1, 10, gx1, gy1, S * 0.62);
+    const aura1 = ctx.createRadialGradient(S * 0.28, S * 0.3, 10, S * 0.28, S * 0.3, S * 0.64);
     aura1.addColorStop(0, config.tintPrimary);
     aura1.addColorStop(1, 'rgba(20, 20, 22, 0)');
     ctx.fillStyle = aura1;
     ctx.fillRect(0, 0, S, S);
 
-    const gx2 = S * (0.74 + Math.cos(time * 0.48) * 0.12);
-    const gy2 = S * (0.72 + Math.sin(time * 0.52) * 0.12);
-    const aura2 = ctx.createRadialGradient(gx2, gy2, 10, gx2, gy2, S * 0.55);
+    const aura2 = ctx.createRadialGradient(S * 0.74, S * 0.72, 10, S * 0.74, S * 0.72, S * 0.56);
     aura2.addColorStop(0, config.tintSecondary);
     aura2.addColorStop(1, 'rgba(20, 20, 22, 0)');
     ctx.fillStyle = aura2;
@@ -463,11 +517,8 @@ function createSideFace(config: FaceConfig, maxAnisotropy: number, resolution: n
         ctx.strokeStyle =
           i % 3 === 0 ? 'rgba(216, 195, 165, 0.22)' : 'rgba(22, 171, 164, 0.26)';
         ctx.lineWidth = i % 3 === 0 ? 1.5 : 2;
-        for (let x = 0; x <= S; x += 28) {
-          const y =
-            yBase +
-            Math.sin(x * 0.009 + time * 1.1 + i * 0.9) * 32 +
-            Math.cos(x * 0.005 - time * 0.7 + i) * 16;
+        for (let x = 0; x <= S; x += 24) {
+          const y = yBase + Math.sin(x * 0.009 + i * 0.9) * 32 + Math.cos(x * 0.005 + i) * 16;
           if (x === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
         }
@@ -477,7 +528,7 @@ function createSideFace(config: FaceConfig, maxAnisotropy: number, resolution: n
       const step = S / 8;
       ctx.lineWidth = 1.5;
       for (let i = 1; i < 8; i++) {
-        const shift = Math.sin(time * 0.8 + i * 0.7) * 14;
+        const shift = Math.sin(i * 0.7) * 12;
         ctx.strokeStyle = 'rgba(22, 171, 164, 0.2)';
         ctx.beginPath();
         ctx.moveTo(i * step + shift, 48);
@@ -491,7 +542,7 @@ function createSideFace(config: FaceConfig, maxAnisotropy: number, resolution: n
         ctx.stroke();
       }
       for (let k = 0; k < 6; k++) {
-        const px = S * (0.2 + ((k * 0.17 + time * 0.03) % 0.65));
+        const px = S * (0.2 + ((k * 0.17) % 0.65));
         const py = S * (0.22 + ((k * 0.23) % 0.58));
         ctx.fillStyle = k % 2 === 0 ? 'rgba(126, 247, 240, 0.65)' : 'rgba(216, 195, 165, 0.55)';
         ctx.beginPath();
@@ -512,16 +563,14 @@ function createSideFace(config: FaceConfig, maxAnisotropy: number, resolution: n
         ctx.lineTo(S - 44, i * grid);
         ctx.stroke();
       }
-      const pulse = 1 + Math.sin(time * 1.1) * 0.04;
       ctx.strokeStyle = 'rgba(22, 171, 164, 0.34)';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(S * 0.5, S * 0.5, S * 0.28 * pulse, 0, Math.PI * 2);
+      ctx.arc(S * 0.5, S * 0.5, S * 0.28, 0, Math.PI * 2);
       ctx.stroke();
       ctx.strokeStyle = 'rgba(216, 195, 165, 0.22)';
       ctx.strokeRect(S * 0.24, S * 0.24, S * 0.52, S * 0.52);
     } else {
-      // Clean dark woven architectural peek face (no competing flat text before the box breaks into the 3D logo)
       const grid = S / 8;
       ctx.strokeStyle = 'rgba(22, 171, 164, 0.16)';
       ctx.lineWidth = 1.5;
@@ -535,7 +584,7 @@ function createSideFace(config: FaceConfig, maxAnisotropy: number, resolution: n
         ctx.lineTo(S - 48, i * grid);
         ctx.stroke();
       }
-      drawEmblemMark(ctx, S / 2, S / 2, S * 0.34, time);
+      drawEmblemMark(ctx, S / 2, S / 2, S * 0.34);
     }
     ctx.restore();
 
@@ -573,15 +622,11 @@ function createSideFace(config: FaceConfig, maxAnisotropy: number, resolution: n
     texture.needsUpdate = true;
   };
 
-  draw(0);
-  return { canvas, ctx, texture, draw };
+  redraw();
+  return { texture, redraw };
 }
 
-function createCapFace(
-  isTop: boolean,
-  maxAnisotropy: number,
-  resolution: number
-): AnimatedFace {
+function createCapFace(isTop: boolean, maxAnisotropy: number, resolution: number): StaticFace {
   const canvas = document.createElement('canvas');
   canvas.width = resolution;
   canvas.height = resolution;
@@ -593,8 +638,10 @@ function createCapFace(
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = Math.min(8, maxAnisotropy);
+  texture.generateMipmaps = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
 
-  const draw = (time: number): void => {
+  const redraw = (): void => {
     const S = resolution;
     ctx.clearRect(0, 0, S, S);
 
@@ -608,8 +655,7 @@ function createCapFace(
     ctx.fillStyle = 'rgba(22, 171, 164, 0.28)';
     for (let x = 1; x < 8; x++) {
       for (let y = 1; y < 8; y++) {
-        const pulse = 0.4 + 0.6 * Math.sin(time * 0.9 + x * 0.8 + y * 0.6);
-        ctx.globalAlpha = 0.18 + pulse * 0.25;
+        ctx.globalAlpha = 0.22 + ((x + y) % 3) * 0.08;
         ctx.fillRect(x * grid - 1.5, y * grid - 1.5, 3, 3);
       }
     }
@@ -618,14 +664,14 @@ function createCapFace(
     drawCornerBrackets(ctx, S);
 
     if (isTop) {
-      drawEmblemMark(ctx, S / 2, S / 2, S * 0.36, time);
+      drawEmblemMark(ctx, S / 2, S / 2, S * 0.36);
     }
 
     texture.needsUpdate = true;
   };
 
-  draw(0);
-  return { canvas, ctx, texture, draw };
+  redraw();
+  return { texture, redraw };
 }
 
 function createQuadrantPlaneGeometry(col: 0 | 1, row: 0 | 1): THREE.PlaneGeometry {
@@ -645,7 +691,6 @@ function buildCubeTileSlots(cubeSize: number, tileThickness: number): CubeTileSl
   const quarter = cubeSize / 4;
   const faceCenterOffset = half - tileThickness / 2;
 
-  // Matches BoxGeometry face order cleanly: 0:+Z(Act1), 1:+X(Act2), 2:-Z(Act3), 3:-X(Peek), 4:+Y(Top), 5:-Y(Bottom)
   const faceSpecs: ReadonlyArray<{
     readonly euler: THREE.Euler;
     readonly normal: THREE.Vector3;
@@ -686,7 +731,6 @@ function buildCubeTileSlots(cubeSize: number, tileThickness: number): CubeTileSl
   return slots;
 }
 
-// Pairs the 24 cube tiles 1-to-1 with the 24 REAL LOOM bars by nearest spatial proximity at the Act 3 break angle
 function pairTilesToBars(
   tiles: readonly CubeTileSlot[],
   bars: readonly EmblemBar[],
@@ -698,7 +742,6 @@ function pairTilesToBars(
 
   const tileWorldAtBreak = tiles.map((t) => t.localPos.clone().applyQuaternion(breakCubeQuat));
 
-  // Assign the 3 hero teal bars first so they burst straight from the prominent front-facing Act 3 / top tiles
   const barIndices = bars.map((_, i) => i).sort((a, b) => Number(bars[b][5]) - Number(bars[a][5]));
   const usedTiles = new Set<number>();
   const paired: Array<{ readonly tile: CubeTileSlot; readonly bar: EmblemBar; readonly barIndex: number }> = [];
@@ -713,7 +756,6 @@ function pairTilesToBars(
     for (let ti = 0; ti < tiles.length; ti++) {
       if (usedTiles.has(ti)) continue;
       const distSq = tileWorldAtBreak[ti].distanceToSquared(barPos);
-      // Slight preference for front-facing tiles when assigning teal signature bars
       const frontBonus = bar[5] && tileWorldAtBreak[ti].z > 0 ? -0.9 : 0;
       const score = distSq + frontBonus;
       if (score < bestScore) {
@@ -728,10 +770,10 @@ function pairTilesToBars(
   return paired;
 }
 
-// Dwell-and-turn across Acts 1 (0°) -> Act 2 (-90°) -> Act 3 (-180°), then hold steady as the cube breaks into the 3D logo
+// Quintic C2 dwell-and-turn across Acts 1 (0°) -> Act 2 (-90°) -> Act 3 (-180°)
 function computeCubeTurnIndex(p: number): number {
-  const step1 = smoothstep(0.19, 0.32, p);
-  const step2 = smoothstep(0.46, 0.59, p);
+  const step1 = smootherstep(0.16, 0.31, p);
+  const step2 = smootherstep(0.41, 0.56, p);
   return step1 + step2;
 }
 
@@ -757,6 +799,13 @@ function disposeObjectResources(root: THREE.Object3D): void {
             disposedTextures.add(mat.map);
             mat.map.dispose();
           }
+          if (mat instanceof THREE.ShaderMaterial && mat.uniforms?.uMap?.value instanceof THREE.Texture) {
+            const tex = mat.uniforms.uMap.value;
+            if (!disposedTextures.has(tex)) {
+              disposedTextures.add(tex);
+              tex.dispose();
+            }
+          }
           mat.dispose();
         }
       });
@@ -770,53 +819,63 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const isMobile = window.matchMedia('(max-width: 767px)').matches;
 
-  const beats: readonly StoryBeat[] = [
-    { el: beatEls[0], start: -0.02, peakIn: 0.0, peakOut: 0.19, end: 0.26 },
-    { el: beatEls[1], start: 0.24, peakIn: 0.31, peakOut: 0.46, end: 0.53 },
-    { el: beatEls[2], start: 0.51, peakIn: 0.58, peakOut: 0.71, end: 0.78 },
-    { el: beatEls[3], start: 0.77, peakIn: 0.86, peakOut: 1.02, end: 1.08 },
+  const beats: StoryBeat[] = [
+    { el: beatEls[0], start: -0.02, peakIn: 0.0, peakOut: 0.17, end: 0.25, lastAlpha: -1, lastY: 999, lastInteractive: null, lastHidden: null },
+    { el: beatEls[1], start: 0.23, peakIn: 0.3, peakOut: 0.43, end: 0.5, lastAlpha: -1, lastY: 999, lastInteractive: null, lastHidden: null },
+    { el: beatEls[2], start: 0.48, peakIn: 0.55, peakOut: 0.67, end: 0.74, lastAlpha: -1, lastY: 999, lastInteractive: null, lastHidden: null },
+    { el: beatEls[3], start: 0.74, peakIn: 0.85, peakOut: 1.02, end: 1.08, lastAlpha: -1, lastY: 999, lastInteractive: null, lastHidden: null },
   ];
 
   let lastNotifiedBeat = prefersReducedMotion ? 3 : 0;
+  let lastSkipAlpha = -1;
+  let lastSkipInteractive: boolean | null = null;
 
-  const updateBeatsUI = (p: number): void => {
-    if (prefersReducedMotion) return;
+  let activeScrollTween: gsap.core.Tween | null = null;
+  let clearScrollInterrupt: (() => void) | null = null;
 
-    let dominantBeat = 0;
-    let maxAlpha = -1;
+  const cancelSmoothScroll = (): void => {
+    if (activeScrollTween) {
+      activeScrollTween.kill();
+      activeScrollTween = null;
+    }
+    if (clearScrollInterrupt) {
+      clearScrollInterrupt();
+      clearScrollInterrupt = null;
+    }
+  };
 
-    beats.forEach((b, idx) => {
-      let alpha = 0;
-      if (p >= b.start && p <= b.end) {
-        if (p < b.peakIn) {
-          alpha = smoothstep(b.start, b.peakIn, p);
-        } else if (p <= b.peakOut) {
-          alpha = 1;
-        } else {
-          alpha = 1 - smoothstep(b.peakOut, b.end, p);
-        }
-      }
-
-      if (alpha > maxAlpha) {
-        maxAlpha = alpha;
-        dominantBeat = idx;
-      }
-
-      const yOffset = p < b.peakIn ? (1 - alpha) * 20 : -(1 - alpha) * 14;
-      b.el.style.opacity = alpha.toFixed(3);
-      b.el.style.transform = `translate3d(0, ${yOffset.toFixed(1)}px, 0)`;
-      b.el.style.pointerEvents = alpha > 0.45 ? 'auto' : 'none';
-      b.el.setAttribute('aria-hidden', alpha < 0.2 ? 'true' : 'false');
-    });
-
-    if (dominantBeat !== lastNotifiedBeat) {
-      lastNotifiedBeat = dominantBeat;
-      onActiveBeatChange(dominantBeat);
+  const smoothScrollToY = (targetY: number, onDone?: () => void): void => {
+    cancelSmoothScroll();
+    if (prefersReducedMotion) {
+      window.scrollTo({ top: targetY, behavior: 'auto' });
+      onDone?.();
+      return;
     }
 
-    const skipAlpha = 1 - smoothstep(0.76, 0.88, p);
-    skipButton.style.opacity = skipAlpha.toFixed(3);
-    skipButton.style.pointerEvents = skipAlpha > 0.15 ? 'auto' : 'none';
+    const dist = Math.abs(targetY - window.scrollY);
+    const duration = Math.min(1.15, Math.max(0.55, dist / 1800));
+
+    const interrupt = (): void => cancelSmoothScroll();
+    window.addEventListener('wheel', interrupt, { passive: true, once: true });
+    window.addEventListener('touchstart', interrupt, { passive: true, once: true });
+    clearScrollInterrupt = () => {
+      window.removeEventListener('wheel', interrupt);
+      window.removeEventListener('touchstart', interrupt);
+    };
+
+    activeScrollTween = gsap.to(window, {
+      duration,
+      ease: 'power3.inOut',
+      scrollTo: { y: targetY, autoKill: false },
+      onUpdate: () => {
+        ScrollTrigger.update();
+      },
+      onComplete: () => {
+        cancelSmoothScroll();
+        ScrollTrigger.update();
+        onDone?.();
+      },
+    });
   };
 
   const goToBeat = (beatIndex: number): void => {
@@ -825,23 +884,97 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     const navH = getNavHeight();
     const sectionTop = section.getBoundingClientRect().top + window.scrollY - navH;
     const scrollable = Math.max(0, section.offsetHeight - window.innerHeight + navH);
-    window.scrollTo({
-      top: Math.round(sectionTop + scrollable * stop),
-      behavior: prefersReducedMotion ? 'auto' : 'smooth',
+    smoothScrollToY(Math.round(sectionTop + scrollable * stop));
+  };
+
+  const scrollToHero = (): void => {
+    const heroEl = document.getElementById('home');
+    if (!heroEl) return;
+    const navH = getNavHeight();
+    const targetY = Math.max(
+      0,
+      Math.round(heroEl.getBoundingClientRect().top + window.scrollY - navH)
+    );
+    smoothScrollToY(targetY, () => {
+      heroEl.querySelector<HTMLElement>('h1, h2')?.focus({ preventScroll: true });
     });
+  };
+
+  const updateBeatsUI = (p: number): void => {
+    if (prefersReducedMotion) return;
+
+    let dominantBeat = 0;
+    let maxAlpha = -1;
+
+    for (let idx = 0; idx < beats.length; idx++) {
+      const b = beats[idx];
+      let alpha = 0;
+      if (p >= b.start && p <= b.end) {
+        if (p < b.peakIn) {
+          alpha = smootherstep(b.start, b.peakIn, p);
+        } else if (p <= b.peakOut) {
+          alpha = 1;
+        } else {
+          alpha = 1 - smootherstep(b.peakOut, b.end, p);
+        }
+      }
+
+      if (alpha > maxAlpha) {
+        maxAlpha = alpha;
+        dominantBeat = idx;
+      }
+
+      const yOffset = p < b.peakIn ? (1 - alpha) * 18 : -(1 - alpha) * 12;
+
+      // Dirty-checked DOM writes: zero wasted style/attribute mutations per frame
+      if (Math.abs(alpha - b.lastAlpha) > 0.0005) {
+        b.lastAlpha = alpha;
+        b.el.style.opacity = alpha.toFixed(3);
+      }
+      if (Math.abs(yOffset - b.lastY) > 0.05) {
+        b.lastY = yOffset;
+        b.el.style.transform = `translate3d(0, ${yOffset.toFixed(2)}px, 0)`;
+      }
+      const interactive = alpha > 0.45;
+      if (interactive !== b.lastInteractive) {
+        b.lastInteractive = interactive;
+        b.el.style.pointerEvents = interactive ? 'auto' : 'none';
+      }
+      const hidden = alpha < 0.2;
+      if (hidden !== b.lastHidden) {
+        b.lastHidden = hidden;
+        b.el.setAttribute('aria-hidden', hidden ? 'true' : 'false');
+      }
+    }
+
+    if (dominantBeat !== lastNotifiedBeat) {
+      lastNotifiedBeat = dominantBeat;
+      onActiveBeatChange(dominantBeat);
+    }
+
+    const skipAlpha = 1 - smootherstep(0.74, 0.88, p);
+    if (Math.abs(skipAlpha - lastSkipAlpha) > 0.001) {
+      lastSkipAlpha = skipAlpha;
+      skipButton.style.opacity = skipAlpha.toFixed(3);
+    }
+    const skipInteractive = skipAlpha > 0.15;
+    if (skipInteractive !== lastSkipInteractive) {
+      lastSkipInteractive = skipInteractive;
+      skipButton.style.pointerEvents = skipInteractive ? 'auto' : 'none';
+    }
   };
 
   let renderer: THREE.WebGLRenderer | null = null;
   try {
     renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: !isMobile,
+      antialias: true,
       alpha: true,
       powerPreference: 'high-performance',
     });
   } catch {
     updateBeatsUI(prefersReducedMotion ? 0.96 : 0);
-    return { goToBeat, destroy: () => undefined };
+    return { goToBeat, scrollToHero, destroy: () => cancelSmoothScroll() };
   }
 
   const getStageSize = (): { width: number; height: number } => ({
@@ -849,7 +982,8 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     height: Math.max(1, stage.clientHeight || 520),
   });
 
-  const pixelRatio = Math.min(window.devicePixelRatio, isMobile ? 1.5 : 2);
+  // Cap DPR at 1.5 for locked 60/120fps across high-DPI displays with zero sharpness loss
+  const pixelRatio = Math.min(window.devicePixelRatio, 1.5);
   const initialSize = getStageSize();
   renderer.setClearColor(0x000000, 0);
   renderer.setPixelRatio(pixelRatio);
@@ -868,7 +1002,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   camera.position.set(0, 0.35, isMobile ? 8.2 : 8.1);
   camera.lookAt(0, -0.32, 0);
 
-  // Balanced neutral studio lighting (even charcoal tone across top & bottom, zero cyan stain on charcoal bars)
+  // Balanced neutral studio lighting (uniform satin #36373A charcoal, zero cyan staining)
   const hemiLight = new THREE.HemisphereLight(0xf3f0e9, 0x2e3036, 1.15);
   scene.add(hemiLight);
 
@@ -885,8 +1019,8 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   scene.add(beigeRimLight);
 
   // 1. Subtle Undulating Particle-Mesh Wave Ribbon in Background
-  const waveCols = isMobile ? 42 : 68;
-  const waveRows = isMobile ? 14 : 20;
+  const waveCols = isMobile ? 38 : 60;
+  const waveRows = isMobile ? 12 : 18;
   const waveCount = waveCols * waveRows;
   const wavePos = new Float32Array(waveCount * 3);
   const wavePhase = new Float32Array(waveCount);
@@ -937,7 +1071,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   );
   scene.add(wavePoints);
 
-  // 2. Dynamic 1024px Animated Textures for the 6 Cube Faces
+  // 2. Pre-baked 1024px Cube Face Textures (uploaded ONCE, animated on GPU!)
   const maxAniso = renderer.capabilities.getMaxAnisotropy();
   const faceRes = isMobile ? 512 : 1024;
 
@@ -948,8 +1082,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   const faceTop = createCapFace(true, maxAniso, faceRes);
   const faceBottom = createCapFace(false, maxAniso, faceRes);
 
-  // Indexed to match CubeTileSlot.faceIndex: 0:+Z(Act1), 1:+X(Act2), 2:-Z(Act3), 3:-X(Peek), 4:+Y(Top), 5:-Y(Bottom)
-  const orderedFaces: readonly AnimatedFace[] = [
+  const orderedFaces: readonly StaticFace[] = [
     faceAct1,
     faceAct2,
     faceAct3,
@@ -970,7 +1103,6 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   reflectionRoot.scale.set(1, -1, 1);
   scene.add(reflectionRoot);
 
-  // Glowing outer wireframe seams around the intact cube (flare & snap away as the box cracks open)
   const seamBoxGeo = new THREE.BoxGeometry(cubeSize, cubeSize, cubeSize);
   const seamEdgesGeo = new THREE.EdgesGeometry(seamBoxGeo);
   seamBoxGeo.dispose();
@@ -1008,7 +1140,6 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   reflSeamGroup.add(new THREE.LineSegments(seamEdgesGeo, reflEdgeMat));
   reflectionRoot.add(reflSeamGroup);
 
-  // Shared unit cube geometry + 4 UV-remapped quadrant skins (reused across all 24 pieces)
   const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
   const quadrantGeos: Record<string, THREE.PlaneGeometry> = {
     '0-0': createQuadrantPlaneGeometry(0, 0),
@@ -1017,7 +1148,6 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     '1-1': createQuadrantPlaneGeometry(1, 1),
   };
 
-  // Sculpted 3D REAL LOOM bar materials (uniform brand charcoal #36373A & clean extruded teal #16ABA4)
   const matCharcoal3D = new THREE.MeshStandardMaterial({
     color: 0x36373a,
     emissive: 0x141518,
@@ -1034,6 +1164,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     roughness: 0.28,
   });
 
+  const sharedSkinTimeUniform = { value: 0 };
   const tileSlots = buildCubeTileSlots(cubeSize, tileThickness);
   const pairedPieces = pairTilesToBars(tileSlots, EMBLEM_3D_BARS, UNIT);
 
@@ -1043,19 +1174,18 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     const faceTex = orderedFaces[tile.faceIndex].texture;
     const quadGeo = quadrantGeos[`${tile.col}-${tile.row}`];
 
-    // Main morphing piece: solid 3D bar body + textured quadrant skin flush on +Z
     const root = new THREE.Group();
     const bodyMesh = new THREE.Mesh(unitBoxGeo, isTeal ? matTeal3D : matCharcoal3D);
 
-    const skinMat = new THREE.MeshStandardMaterial({
-      map: faceTex,
-      emissiveMap: faceTex,
-      emissive: new THREE.Color(0xffffff),
-      emissiveIntensity: 0.42,
-      roughness: 0.22,
-      metalness: 0.2,
+    const skinMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: faceTex },
+        uTime: sharedSkinTimeUniform,
+        uOpacity: { value: 1.0 },
+      },
+      vertexShader: SKIN_VERTEX_SHADER,
+      fragmentShader: SKIN_FRAGMENT_SHADER,
       transparent: true,
-      opacity: 1,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
@@ -1065,11 +1195,10 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     root.add(bodyMesh, skinMesh);
     scene.add(root);
 
-    // Mirrored twin inside reflectionRoot with world-space vertical floor fade
     const reflRoot = new THREE.Group();
     const reflBodyMat = new THREE.ShaderMaterial({
       uniforms: {
-        uColor: { value: new THREE.Color(isTeal ? 0x16aba4 : 0x222428) },
+        uColor: { value: new THREE.Color(isTeal ? 0x16aba4 : 0x26282c) },
         uFloorY: { value: yFloor },
         uOpacity: { value: 0 },
       },
@@ -1105,7 +1234,6 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     );
     const logoScale = new THREE.Vector3(w * UNIT, h * UNIT, depth);
 
-    // Deterministic organic crack stagger & tumble axis per shard
     const angle = (idx / pairedPieces.length) * Math.PI * 2;
     const tumbleAxis = new THREE.Vector3(
       Math.cos(angle) * 0.7,
@@ -1126,14 +1254,14 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
       logoLocalPos,
       logoScale,
       isTeal,
-      stagger: (idx % 6) * 0.018 + (isTeal ? 0.025 : 0),
-      explodeDist: 0.72 + (idx % 5) * 0.14,
+      stagger: (idx % 6) * 0.016 + (isTeal ? 0.02 : 0),
+      explodeDist: 0.78 + (idx % 5) * 0.14,
       tumbleAxis,
       tumbleSign: idx % 2 === 0 ? 1 : -1,
     };
   });
 
-  // Soft glossy glow pool sitting directly on the floor plane
+  // Soft glossy floor glow pool
   const poolCanvas = document.createElement('canvas');
   poolCanvas.width = 256;
   poolCanvas.height = 256;
@@ -1160,16 +1288,18 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   floorPool.position.set(0, yFloor + 0.02, 0);
   scene.add(floorPool);
 
+  // Re-bake textures ONCE once Montserrat finishes loading
   if ('fonts' in document) {
     void document.fonts.ready.then(() => {
       if (!destroyed) {
-        orderedFaces.forEach((f) => f.draw(0));
+        orderedFaces.forEach((f) => f.redraw());
       }
     });
   }
 
-  // 4. Scroll Choreography & Pointer Parallax
+  // 4. Liquid Frame-Rate-Independent Scroll Inertia & Pointer Damping
   let targetProgress = prefersReducedMotion ? 0.96 : 0;
+  let midProgress = targetProgress;
   let smoothProgress = targetProgress;
   let pointerX = 0;
   let pointerY = 0;
@@ -1178,7 +1308,6 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   let isSectionVisible = true;
   let rafId = 0;
   let destroyed = false;
-  let lastFaceRedraw = -1;
 
   let scrollTrigger: ScrollTrigger | null = null;
   if (!prefersReducedMotion) {
@@ -1210,7 +1339,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   };
   window.addEventListener('pointermove', onPointerMove, { passive: true });
 
-  // Reusable scratch math objects (zero per-frame GC allocation)
+  // Pre-allocated scratch math objects (zero GC pressure in animation loop)
   const cubeOrigin = new THREE.Vector3();
   const logoOrigin = new THREE.Vector3();
   const tiltQuat = new THREE.Quaternion();
@@ -1228,57 +1357,58 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   const tumbleQuat = new THREE.Quaternion();
   const scaleA = new THREE.Vector3(tileSize, tileSize, tileThickness);
 
-  const clock = new THREE.Clock();
+  let startTimestamp = 0;
+  let prevTimestamp = 0;
 
-  const renderFrame = (elapsed: number): void => {
+  const renderFrame = (elapsed: number, dt: number): void => {
     if (!renderer) return;
 
-    smoothProgress += (targetProgress - smoothProgress) * (prefersReducedMotion ? 1 : 0.14);
-    smoothPtrX += ((prefersReducedMotion ? 0 : pointerX) - smoothPtrX) * 0.065;
-    smoothPtrY += ((prefersReducedMotion ? 0 : pointerY) - smoothPtrY) * 0.065;
-
-    const p = smoothProgress;
-
-    // Redraw animated cube face textures while cube faces are visible
-    if (!prefersReducedMotion && p < 0.85 && elapsed - lastFaceRedraw > 0.042) {
-      lastFaceRedraw = elapsed;
-      const activeIdx = Math.min(2, Math.round(computeCubeTurnIndex(p)));
-      orderedFaces[activeIdx]?.draw(elapsed);
-      orderedFaces[Math.min(3, activeIdx + 1)]?.draw(elapsed);
-      faceTop.draw(elapsed);
+    if (prefersReducedMotion) {
+      smoothProgress = targetProgress;
+      smoothPtrX = 0;
+      smoothPtrY = 0;
+    } else {
+      // Two-stage C2 exponential smoothing: eliminates notched mouse-wheel jumpiness completely!
+      midProgress = damp(midProgress, targetProgress, 10.5, dt);
+      smoothProgress = damp(smoothProgress, midProgress, 7.2, dt);
+      smoothPtrX = damp(smoothPtrX, pointerX, 4.8, dt);
+      smoothPtrY = damp(smoothPtrY, pointerY, 4.8, dt);
     }
 
-    // Cube parent pose (Acts 1–3)
-    const floatY = prefersReducedMotion ? 0 : Math.sin(elapsed * 1.15) * 0.09;
+    const p = smoothProgress;
+    sharedSkinTimeUniform.value = elapsed;
+
+    // Weightless cube float & quintic 90° turns
+    const floatY = prefersReducedMotion ? 0 : Math.sin(elapsed * 1.05) * 0.085;
     cubeOrigin.set(0, 0.28 + floatY, 0);
 
     const turnIndex = computeCubeTurnIndex(p);
-    const preBreakTwist = smoothstep(0.68, 0.78, p) * 0.22;
+    const preBreakTwist = smootherstep(0.62, 0.76, p) * 0.24;
     const baseTiltX =
-      0.27 + (prefersReducedMotion ? 0 : Math.sin(elapsed * 0.7) * 0.025) + smoothPtrY * 0.11;
-    const baseTiltZ = prefersReducedMotion ? 0 : Math.cos(elapsed * 0.65) * 0.02;
-    const spinYaw = -turnIndex * (Math.PI / 2) - 0.26 - preBreakTwist + smoothPtrX * 0.16;
+      0.27 + (prefersReducedMotion ? 0 : Math.sin(elapsed * 0.62) * 0.022) + smoothPtrY * 0.1;
+    const baseTiltZ = prefersReducedMotion ? 0 : Math.cos(elapsed * 0.58) * 0.018;
+    const spinYaw = -turnIndex * (Math.PI / 2) - 0.26 - preBreakTwist + smoothPtrX * 0.15;
 
     tiltQuat.setFromEuler(eulerScratch.set(baseTiltX, 0, baseTiltZ));
     spinQuat.setFromEuler(eulerScratch.set(0, spinYaw, 0));
     cubeQuat.copy(tiltQuat).multiply(spinQuat);
 
-    // Logo parent pose (Act 4)
+    // Logo pose (Act 4)
     logoOrigin.set(0, 0.22 + floatY * 0.7, 0);
     const logoRotY =
-      (prefersReducedMotion ? -0.14 : Math.sin(elapsed * 0.55) * 0.14 - 0.1) + smoothPtrX * 0.18;
+      (prefersReducedMotion ? -0.14 : Math.sin(elapsed * 0.5) * 0.13 - 0.1) + smoothPtrX * 0.16;
     const logoRotX =
-      (prefersReducedMotion ? 0.05 : Math.cos(elapsed * 0.45) * 0.045 + 0.04) + smoothPtrY * 0.1;
+      (prefersReducedMotion ? 0.05 : Math.cos(elapsed * 0.42) * 0.04 + 0.04) + smoothPtrY * 0.09;
     logoQuat.setFromEuler(eulerScratch.set(logoRotX, logoRotY, 0));
 
-    // Glowing cube seams flare briefly right as the box cracks, then dissolve cleanly
-    const seamFlare = smoothstep(0.66, 0.72, p) * (1 - smoothstep(0.72, 0.76, p));
-    const seamFade = 1 - smoothstep(0.7, 0.77, p);
-    const showSeams = seamFade > 0.01;
+    // Glowing seams flare smoothly as the fracture starts, then dissolve
+    const seamFlare = smootherstep(0.6, 0.67, p) * (1 - smootherstep(0.67, 0.73, p));
+    const seamFade = 1 - smootherstep(0.64, 0.74, p);
+    const showSeams = seamFade > 0.005;
     cubeSeamGroup.visible = showSeams;
     reflSeamGroup.visible = showSeams;
     if (showSeams) {
-      const seamBurstScale = 1 + (1 - seamFade) * 0.12;
+      const seamBurstScale = 1 + (1 - seamFade) * 0.14;
       cubeSeamGroup.position.copy(cubeOrigin);
       cubeSeamGroup.quaternion.copy(cubeQuat);
       cubeSeamGroup.scale.setScalar(seamBurstScale);
@@ -1288,27 +1418,23 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
       reflSeamGroup.scale.setScalar(seamBurstScale);
 
       primaryEdgeMat.opacity =
-        Math.min(1, 0.78 + Math.sin(elapsed * 1.6) * 0.12 + seamFlare * 0.4) * seamFade;
+        Math.min(1, 0.78 + Math.sin(elapsed * 1.5) * 0.1 + seamFlare * 0.4) * seamFade;
       outerEdgeMat.opacity = (0.34 + seamFlare * 0.45) * seamFade;
       reflEdgeMat.opacity = 0.2 * seamFade;
     }
 
-    // Update all 24 unified cube-shard -> logo-bar pieces (ZERO separate popping objects!)
+    // Update all 24 unified cube-shard -> logo-bar pieces along lush quintic Bezier trajectories
     for (let i = 0; i < pieces.length; i++) {
       const piece = pieces[i];
 
-      // Start pose: exact airtight quadrant on the glowing 3D cube
       posA.copy(piece.tile.localPos).applyQuaternion(cubeQuat).add(cubeOrigin);
       quatA.copy(cubeQuat).multiply(piece.tile.localQuat);
-
-      // End pose: exact sculpted 3D bar in the REAL LOOM emblem
       posB.copy(piece.logoLocalPos).applyQuaternion(logoQuat).add(logoOrigin);
 
-      // Per-piece break progress (0 = intact cube tile, 1 = locked 3D logo bar)
-      const m = smoothstep(0.7 + piece.stagger, 0.87 + piece.stagger * 0.75, p);
+      // Wide, velvety fracture runway (0.64 -> 0.93)
+      const m = smootherstep(0.64 + piece.stagger, 0.85 + piece.stagger * 0.9, p);
 
       if (m <= 0.0001) {
-        // Locked cleanly into the solid airtight cube (zero edge overlap / zero teal bleed)
         piece.root.position.copy(posA);
         piece.root.quaternion.copy(quatA);
         piece.root.scale.copy(scaleA);
@@ -1316,7 +1442,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
         piece.bodyMesh.visible = false;
         piece.skinMesh.visible = true;
         piece.skinMesh.scale.setScalar(1.002);
-        piece.skinMat.opacity = 1;
+        piece.skinMat.uniforms.uOpacity.value = 1;
 
         piece.reflRoot.position.copy(posA);
         piece.reflRoot.quaternion.copy(quatA);
@@ -1325,7 +1451,6 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
         piece.reflSkinMat.uniforms.uOpacityScale.value = 1;
         piece.reflBodyMat.uniforms.uOpacity.value = 0;
       } else if (m >= 0.9999) {
-        // Locked cleanly into the sculpted 3D REAL LOOM emblem
         piece.root.position.copy(posB);
         piece.root.quaternion.copy(logoQuat);
         piece.root.scale.copy(piece.logoScale);
@@ -1339,16 +1464,17 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
         piece.reflSkinMesh.visible = false;
         piece.reflBodyMat.uniforms.uOpacity.value = piece.isTeal ? 0.32 : 0.24;
       } else {
-        // Fracturing outward along face normal, flipping mid-air, and morphing proportions directly into logo bar!
         piece.bodyMesh.visible = true;
-        piece.skinMesh.scale.setScalar(1.0);
+        const seamRelax = 1.002 - 0.002 * smootherstep(0.0, 0.08, m);
+        piece.skinMesh.scale.setScalar(seamRelax);
+
         worldNormal.copy(piece.tile.faceNormal).applyQuaternion(cubeQuat);
         posMid
           .copy(posA)
-          .lerp(posB, 0.42)
+          .lerp(posB, 0.44)
           .addScaledVector(worldNormal, piece.explodeDist);
 
-        // Quadratic Bezier arc: posA -> posMid (cracked outward) -> posB (logo lock-in)
+        // Quadratic Bezier arc with quintic m parameter for liquid acceleration & landing
         const inv = 1 - m;
         piece.root.position
           .set(0, 0, 0)
@@ -1356,37 +1482,32 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
           .addScaledVector(posMid, 2 * inv * m)
           .addScaledVector(posB, m * m);
 
-        // Smooth orientation blend + sculptural mid-air flip that resolves cleanly at m=1
-        quatMid.copy(quatA).slerp(logoQuat, smoothstep(0.12, 0.92, m));
-        const flipAngle = Math.sin(m * Math.PI) * 1.35 * piece.tumbleSign;
+        quatMid.copy(quatA).slerp(logoQuat, smootherstep(0.1, 0.94, m));
+        const flipEnv = Math.sin(m * Math.PI);
+        const flipAngle = flipEnv * flipEnv * 1.45 * piece.tumbleSign;
         tumbleQuat.setFromAxisAngle(piece.tumbleAxis, flipAngle);
         piece.root.quaternion.copy(quatMid).multiply(tumbleQuat);
 
-        // First break off as a crisp square shard (0..0.18), then stretch & extrude into exact logo bar shape
-        const shapeT = smoothstep(0.16, 0.9, m);
+        const shapeT = smootherstep(0.14, 0.92, m);
         piece.root.scale.lerpVectors(scaleA, piece.logoScale, shapeT);
 
-        // Fade front text skin away mid-flip so the sculpted dark-charcoal / extruded teal bar emerges cleanly
-        const skinAlpha = 1 - smoothstep(0.18, 0.56, m);
-        piece.skinMesh.visible = skinAlpha > 0.01;
-        piece.skinMat.opacity = skinAlpha;
+        const skinAlpha = 1 - smootherstep(0.16, 0.56, m);
+        piece.skinMesh.visible = skinAlpha > 0.005;
+        piece.skinMat.uniforms.uOpacity.value = skinAlpha;
 
-        // Mirror every fracturing & morphing shard in real time on the glossy floor!
         piece.reflRoot.position.copy(piece.root.position);
         piece.reflRoot.quaternion.copy(piece.root.quaternion);
         piece.reflRoot.scale.copy(piece.root.scale);
-        piece.reflSkinMesh.visible = skinAlpha > 0.01;
+        piece.reflSkinMesh.visible = skinAlpha > 0.005;
         piece.reflSkinMat.uniforms.uOpacityScale.value = skinAlpha;
         piece.reflBodyMat.uniforms.uOpacity.value =
           (1 - skinAlpha) * (piece.isTeal ? 0.32 : 0.24);
       }
     }
 
-    // Ambient rim light motion & gentle wave softening during Act 4 logo lock-in
-    beigeRimLight.position.y = -1.0 + Math.cos(elapsed * 0.6) * 1.0;
-
+    beigeRimLight.position.y = -1.0 + Math.cos(elapsed * 0.55) * 0.9;
     waveUniforms.uTime.value = elapsed;
-    waveUniforms.uOpacityScale.value = 1 - smoothstep(0.76, 0.92, p) * 0.72;
+    waveUniforms.uOpacityScale.value = 1 - smootherstep(0.72, 0.92, p) * 0.72;
 
     updateBeatsUI(p);
     renderer.render(scene, camera);
@@ -1399,31 +1520,38 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     camera.updateProjectionMatrix();
     renderer.setSize(width, height, false);
     if (prefersReducedMotion) {
-      renderFrame(0);
+      renderFrame(0, 0.016);
     }
   };
 
   const resizeObserver = new ResizeObserver(handleResize);
   resizeObserver.observe(stage);
 
-  const animate = (): void => {
+  const animate = (now: number): void => {
     if (destroyed) return;
     rafId = requestAnimationFrame(animate);
+    if (!startTimestamp) {
+      startTimestamp = now;
+      prevTimestamp = now;
+    }
+    const dt = Math.min(0.05, Math.max(0.001, (now - prevTimestamp) / 1000));
+    prevTimestamp = now;
     if (!isSectionVisible) return;
-    renderFrame(clock.getElapsedTime());
+    renderFrame((now - startTimestamp) / 1000, dt);
   };
 
   if (prefersReducedMotion) {
-    orderedFaces.forEach((f) => f.draw(0));
-    renderFrame(0);
+    renderFrame(0, 0.016);
   } else {
-    animate();
+    rafId = requestAnimationFrame(animate);
   }
 
   return {
     goToBeat,
+    scrollToHero,
     destroy: () => {
       destroyed = true;
+      cancelSmoothScroll();
       if (rafId) cancelAnimationFrame(rafId);
       scrollTrigger?.kill();
       visObserver.disconnect();

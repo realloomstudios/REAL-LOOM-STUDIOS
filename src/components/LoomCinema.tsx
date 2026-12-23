@@ -55,17 +55,7 @@ export function LoomCinema() {
   }, []);
 
   const scrollToHero = useCallback(() => {
-    const heroEl = document.getElementById('home');
-    if (!heroEl) return;
-    const navbar = document.querySelector<HTMLElement>('[data-navbar]');
-    const navH = navbar?.getBoundingClientRect().height || 72;
-    const targetY = Math.max(
-      0,
-      Math.round(heroEl.getBoundingClientRect().top + window.scrollY - navH)
-    );
-    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    window.scrollTo({ top: targetY, behavior: reducedMotion ? 'auto' : 'smooth' });
-    heroEl.querySelector<HTMLElement>('h1, h2')?.focus({ preventScroll: true });
+    controllerRef.current?.scrollToHero();
   }, []);
 
   const handleCtaClick = (event: MouseEvent<HTMLAnchorElement>) => {
