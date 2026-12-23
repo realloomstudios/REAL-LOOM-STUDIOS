@@ -96,10 +96,6 @@ export function LoomCinema() {
                 <h2 className="loom-beat__title">
                   Every product starts as a <em>single thread</em>.
                 </h2>
-                <p className="loom-beat__sub">
-                  Independent sparks of logic, design, and ambition—suspended in digital space,
-                  waiting to converge.
-                </p>
               </div>
 
               {/* Act 2 */}
@@ -110,10 +106,6 @@ export function LoomCinema() {
                   <br />
                   <em>Intelligence.</em>
                 </h2>
-                <p className="loom-beat__sub">
-                  Ideas lock into collaboration as engineering precision, creative direction, and
-                  modern technology intertwine.
-                </p>
               </div>
 
               {/* Act 3 */}
@@ -122,10 +114,6 @@ export function LoomCinema() {
                 <h2 className="loom-beat__title">
                   From raw concept to <em>living architecture</em>.
                 </h2>
-                <p className="loom-beat__sub">
-                  Scalable web applications, intelligent AI workflows, and interactive digital
-                  systems taking form in real time.
-                </p>
               </div>
 
               {/* Act 4 */}
