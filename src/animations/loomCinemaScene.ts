@@ -777,6 +777,43 @@ function computeCubeTurnIndex(p: number): number {
   return step1 + step2;
 }
 
+function createStudioEnvMap(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+
+  const envScene = new THREE.Scene();
+  envScene.background = new THREE.Color(0x0f1013);
+
+  const stripMatBright = new THREE.MeshBasicMaterial({ color: 0xfbf8f1, side: THREE.DoubleSide });
+  const stripMatBeige = new THREE.MeshBasicMaterial({ color: 0xe2cfb4, side: THREE.DoubleSide });
+  const stripMatSoft = new THREE.MeshBasicMaterial({ color: 0x737882, side: THREE.DoubleSide });
+
+  const topStrip = new THREE.Mesh(new THREE.PlaneGeometry(14, 3.2), stripMatBright);
+  topStrip.position.set(1.8, 5.8, 4.5);
+  topStrip.lookAt(0, 0, 0);
+  envScene.add(topStrip);
+
+  const diagStrip = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 13), stripMatBeige);
+  diagStrip.position.set(-6.2, 2.2, 5.5);
+  diagStrip.lookAt(0, 0, 0);
+  envScene.add(diagStrip);
+
+  const rightAccent = new THREE.Mesh(new THREE.PlaneGeometry(2.8, 10.5), stripMatBright);
+  rightAccent.position.set(7.2, -0.8, 5.2);
+  rightAccent.lookAt(0, 0, 0);
+  envScene.add(rightAccent);
+
+  const lowerFill = new THREE.Mesh(new THREE.PlaneGeometry(12, 2.2), stripMatSoft);
+  lowerFill.position.set(0, -5.5, 5.2);
+  lowerFill.lookAt(0, 0, 0);
+  envScene.add(lowerFill);
+
+  const envRT = pmrem.fromScene(envScene, 0.035);
+  disposeObjectResources(envScene);
+  pmrem.dispose();
+  return envRT;
+}
+
 function disposeObjectResources(root: THREE.Object3D): void {
   const disposedGeometries = new Set<THREE.BufferGeometry>();
   const disposedMaterials = new Set<THREE.Material>();
@@ -992,6 +1029,8 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   renderer.toneMappingExposure = 1.1;
 
   const scene = new THREE.Scene();
+  const studioEnvRT = createStudioEnvMap(renderer);
+  scene.environment = studioEnvRT.texture;
 
   const camera = new THREE.PerspectiveCamera(
     isMobile ? 42 : 36,
@@ -1002,19 +1041,23 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   camera.position.set(0, 0.35, isMobile ? 8.2 : 8.1);
   camera.lookAt(0, -0.32, 0);
 
-  // Balanced neutral studio lighting (uniform satin #36373A charcoal, zero cyan staining)
-  const hemiLight = new THREE.HemisphereLight(0xf3f0e9, 0x2e3036, 1.15);
+  // Studio softbox lighting + gliding specular glint for glossy metallic logo shine
+  const hemiLight = new THREE.HemisphereLight(0xf3f0e9, 0x26282e, 0.95);
   scene.add(hemiLight);
 
-  const keyLight = new THREE.DirectionalLight(0xf3f0e9, 1.55);
-  keyLight.position.set(4.5, 6.0, 8.5);
+  const keyLight = new THREE.DirectionalLight(0xf8f5ee, 1.85);
+  keyLight.position.set(4.2, 6.2, 8.5);
   scene.add(keyLight);
 
-  const fillLight = new THREE.DirectionalLight(0xeae6dc, 0.95);
-  fillLight.position.set(-5.0, -3.0, 7.5);
+  const fillLight = new THREE.DirectionalLight(0xeae6dc, 0.85);
+  fillLight.position.set(-5.2, -2.8, 7.5);
   scene.add(fillLight);
 
-  const beigeRimLight = new THREE.PointLight(0xd8c3a5, 7, 20, 1.5);
+  const glintLight = new THREE.PointLight(0xfffaf0, 0, 16, 1.45);
+  glintLight.position.set(2.5, 1.5, 3.2);
+  scene.add(glintLight);
+
+  const beigeRimLight = new THREE.PointLight(0xd8c3a5, 8, 20, 1.5);
   beigeRimLight.position.set(4.2, -1.0, 4.5);
   scene.add(beigeRimLight);
 
@@ -1148,20 +1191,26 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     '1-1': createQuadrantPlaneGeometry(1, 1),
   };
 
-  const matCharcoal3D = new THREE.MeshStandardMaterial({
+  const matCharcoal3D = new THREE.MeshPhysicalMaterial({
     color: 0x36373a,
-    emissive: 0x141518,
-    emissiveIntensity: 0.4,
-    metalness: 0.34,
-    roughness: 0.42,
+    emissive: 0x101114,
+    emissiveIntensity: 0.28,
+    metalness: 0.72,
+    roughness: 0.22,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.12,
+    envMapIntensity: 1.45,
   });
 
-  const matTeal3D = new THREE.MeshStandardMaterial({
+  const matTeal3D = new THREE.MeshPhysicalMaterial({
     color: 0x16aba4,
     emissive: 0x16aba4,
-    emissiveIntensity: 0.34,
-    metalness: 0.22,
-    roughness: 0.28,
+    emissiveIntensity: 0.26,
+    metalness: 0.32,
+    roughness: 0.18,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.1,
+    envMapIntensity: 1.35,
   });
 
   const sharedSkinTimeUniform = { value: 0 };
@@ -1505,6 +1554,15 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
       }
     }
 
+    // Sweeping specular studio glint rolling smoothly across the glossy 3D logo in Act 4
+    const logoShineWeight = smootherstep(0.68, 0.88, p);
+    glintLight.position.set(
+      Math.sin(elapsed * 0.9) * 3.6,
+      Math.cos(elapsed * 0.68) * 2.2 + 0.5,
+      3.1
+    );
+    glintLight.intensity = 22 * logoShineWeight;
+
     beigeRimLight.position.y = -1.0 + Math.cos(elapsed * 0.55) * 0.9;
     waveUniforms.uTime.value = elapsed;
     waveUniforms.uOpacityScale.value = 1 - smootherstep(0.72, 0.92, p) * 0.72;
@@ -1557,6 +1615,8 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
       visObserver.disconnect();
       resizeObserver.disconnect();
       window.removeEventListener('pointermove', onPointerMove);
+      scene.environment = null;
+      studioEnvRT.dispose();
       disposeObjectResources(scene);
       renderer?.dispose();
     },
