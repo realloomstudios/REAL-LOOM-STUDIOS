@@ -163,6 +163,7 @@ const SIDE_FACES: readonly FaceConfig[] = [
 const INSTANCED_BLOCK_VERTEX = /* glsl */ `
   attribute float aIsTeal;
   attribute float aMuteSideY;
+  attribute float aIsFill;
 
   varying vec3 vLocalPos;
   varying vec3 vLocalNormal;
@@ -170,12 +171,14 @@ const INSTANCED_BLOCK_VERTEX = /* glsl */ `
   varying vec3 vWorldNormal;
   varying float vIsTeal;
   varying float vMuteSideY;
+  varying float vIsFill;
 
   void main() {
     vLocalPos = position;
     vLocalNormal = normal;
     vIsTeal = aIsTeal;
     vMuteSideY = aMuteSideY;
+    vIsFill = aIsFill;
 
     mat4 fullMat = modelMatrix * instanceMatrix;
     vec4 worldPos = fullMat * vec4(position, 1.0);
@@ -198,6 +201,7 @@ const INSTANCED_BLOCK_FRAGMENT = /* glsl */ `
   varying vec3 vWorldNormal;
   varying float vIsTeal;
   varying float vMuteSideY;
+  varying float vIsFill;
 
   void main() {
     vec3 n = normalize(vWorldNormal);
@@ -225,6 +229,8 @@ const INSTANCED_BLOCK_FRAGMENT = /* glsl */ `
 
     // Glossy piano-black (#131417) or rich jewel brand teal (#16ABA4) front/back face
     vec3 baseCol = mix(vec3(0.055, 0.058, 0.068), vec3(0.086, 0.671, 0.643), vIsTeal);
+    // Warm satin beige gap-filler blocks (flush-aligned between the bars)
+    baseCol = mix(baseCol, vec3(0.70, 0.655, 0.585), vIsFill);
 
     // Analytical studio key & subtle fill lighting
     vec3 keyDir = normalize(vec3(0.42, 0.56, 0.72));
@@ -260,7 +266,9 @@ const INSTANCED_BLOCK_FRAGMENT = /* glsl */ `
     // Subtle self-luminance on teal weave bars so brand teal stays vibrant
     vec3 tealEmissive = vec3(0.086, 0.671, 0.643) * 0.22 * vIsTeal;
 
-    vec3 finalCol = lit + tealEmissive + softboxSpec * mix(0.85, 0.55, vIsTeal) + glintCol + clearcoatRim;
+    float specWeight = mix(mix(0.85, 0.55, vIsTeal), 0.2, vIsFill);
+    vec3 finalCol =
+      lit + tealEmissive + softboxSpec * specWeight + glintCol * mix(1.0, 0.45, vIsFill) + clearcoatRim;
     gl_FragColor = vec4(finalCol, 1.0);
   }
 `;
@@ -269,14 +277,17 @@ const INSTANCED_BLOCK_FRAGMENT = /* glsl */ `
 const INSTANCED_REFL_VERTEX = /* glsl */ `
   attribute float aIsTeal;
   attribute float aOpacity;
+  attribute float aIsFill;
 
   varying float vWorldY;
   varying float vIsTeal;
   varying float vOpacity;
+  varying float vIsFill;
 
   void main() {
     vIsTeal = aIsTeal;
     vOpacity = aOpacity;
+    vIsFill = aIsFill;
     vec4 worldPos = modelMatrix * instanceMatrix * vec4(position, 1.0);
     vWorldY = worldPos.y;
     gl_Position = projectionMatrix * viewMatrix * worldPos;
@@ -289,145 +300,15 @@ const INSTANCED_REFL_FRAGMENT = /* glsl */ `
   varying float vWorldY;
   varying float vIsTeal;
   varying float vOpacity;
+  varying float vIsFill;
 
   void main() {
     float verticalFade = smoothstep(uFloorY - 2.3, uFloorY - 0.05, vWorldY);
     float alpha = verticalFade * verticalFade * vOpacity;
     if (alpha < 0.005) discard;
     vec3 col = mix(vec3(0.045, 0.048, 0.058), vec3(0.086, 0.671, 0.643), vIsTeal);
+    col = mix(col, vec3(0.50, 0.47, 0.42), vIsFill);
     gl_FragColor = vec4(col, alpha);
-  }
-`;
-
-// Solid 3D beveled architectural backing plaque behind the 24 raised REAL LOOM bars
-// Fills all open gaps with a warm satin champagne-stone surface + glowing teal outer rim
-const PLAQUE_VERTEX = /* glsl */ `
-  varying vec3 vLocalPos;
-  varying vec3 vLocalNormal;
-  varying vec3 vWorldPos;
-  varying vec3 vWorldNormal;
-
-  void main() {
-    vLocalPos = position;
-    vLocalNormal = normal;
-    vec4 worldPos = modelMatrix * vec4(position, 1.0);
-    vWorldPos = worldPos.xyz;
-    vWorldNormal = normalize(mat3(modelMatrix) * normal);
-    gl_Position = projectionMatrix * viewMatrix * worldPos;
-  }
-`;
-
-const PLAQUE_FRAGMENT = /* glsl */ `
-  uniform float uTime;
-  uniform float uOpacity;
-  uniform float uSideGlowWeight;
-  uniform vec2 uHalfSize;
-  uniform vec3 uGlintPos;
-
-  varying vec3 vLocalPos;
-  varying vec3 vLocalNormal;
-  varying vec3 vWorldPos;
-  varying vec3 vWorldNormal;
-
-  void main() {
-    if (uOpacity < 0.005) discard;
-
-    vec3 n = normalize(vWorldNormal);
-    vec3 v = normalize(cameraPosition - vWorldPos);
-    vec3 ln = normalize(vLocalNormal);
-
-    // Outer side wall rim: dark titanium with pulsing cyan/teal core glow
-    if (abs(ln.z) < 0.18) {
-      float pulse = 0.92 + 0.08 * sin(uTime * 1.9 + vWorldPos.x * 1.2 + vWorldPos.y * 1.2);
-      float rimBand = smoothstep(0.02, 0.07, abs(vLocalPos.z + 0.158));
-      vec3 darkMetal = vec3(0.11, 0.125, 0.135);
-      vec3 tealRim = mix(vec3(0.45, 0.96, 0.93), vec3(0.086, 0.671, 0.643), rimBand) * (1.28 * pulse);
-      vec3 col = mix(darkMetal, tealRim, uSideGlowWeight);
-      gl_FragColor = vec4(col, uOpacity);
-      return;
-    }
-
-    // Back face: clean matte obsidian finish
-    if (ln.z < -0.82) {
-      gl_FragColor = vec4(vec3(0.085, 0.092, 0.102), uOpacity);
-      return;
-    }
-
-    // Normalized coordinates in [-1, 1] across the plaque face
-    vec2 pUv = vLocalPos.xy / uHalfSize;
-    float radial = clamp(length(pUv * vec2(0.92, 0.95)), 0.0, 1.25);
-
-    // Satin warm champagne-paper / architectural stone base (high contrast behind glossy piano-black bars)
-    vec3 centerStone = vec3(0.845, 0.808, 0.742);
-    vec3 edgeStone = vec3(0.625, 0.594, 0.546);
-    vec3 baseCol = mix(centerStone, edgeStone, smoothstep(0.08, 1.15, radial));
-
-    // Ultra-subtle woven architectural linen grain (zero texture overhead)
-    float weaveGrain =
-      sin(vLocalPos.x * 78.0) * 0.009 +
-      sin(vLocalPos.y * 78.0) * 0.009;
-    baseCol += vec3(weaveGrain);
-
-    // Soft teal ambient bounce light spilling subtly along the teal cross strands
-    float tealHoriz = exp(-pow((pUv.y - 0.19) * 5.2, 2.0));
-    float tealVert = exp(-pow((pUv.x - 0.48) * 5.2, 2.0));
-    float tealBounce = clamp(tealHoriz + tealVert, 0.0, 1.0) * 0.14 * uSideGlowWeight;
-    baseCol = mix(baseCol, vec3(0.55, 0.88, 0.86), tealBounce);
-
-    // Crisp recessed architectural hairline border just inside the chamfer
-    float edgeBox = max(abs(pUv.x), abs(pUv.y));
-    float hairline = smoothstep(0.935, 0.945, edgeBox) * (1.0 - smoothstep(0.950, 0.960, edgeBox));
-    baseCol = mix(baseCol, vec3(0.18, 0.34, 0.34), hairline * 0.28);
-
-    // Chamfered 45-degree metallic bevel catches bright highlight + subtle cyan edge
-    float isBevel = 1.0 - smoothstep(0.84, 0.96, ln.z);
-
-    // Analytical studio key & fill lighting
-    vec3 keyDir = normalize(vec3(0.42, 0.56, 0.72));
-    vec3 fillDir = normalize(vec3(-0.55, -0.25, 0.80));
-    float keyDiff = max(dot(n, keyDir), 0.0);
-    float fillDiff = max(dot(n, fillDir), 0.0);
-    vec3 lit = baseCol * (0.56 + keyDiff * 0.44 + fillDiff * 0.14);
-
-    // Silky satin sheen gliding with the live sweeping studio glint
-    vec3 glintVec = uGlintPos - vWorldPos;
-    float glintDist = length(glintVec);
-    vec3 glintDir = glintVec / max(0.001, glintDist);
-    vec3 halfVec = normalize(glintDir + v);
-    float satinSpec = pow(max(dot(n, halfVec), 0.0), mix(14.0, 36.0, isBevel));
-    float glintAtten = 1.0 / (1.0 + 0.08 * glintDist * glintDist);
-    vec3 specCol = vec3(1.0, 0.98, 0.94) * satinSpec * glintAtten * mix(0.32, 0.85, isBevel);
-
-    // Crisp teal edge kiss on chamfered outer bezel
-    float fresnel = pow(1.0 - max(dot(n, v), 0.0), 3.0);
-    vec3 bevelTint = vec3(0.32, 0.86, 0.83) * (isBevel * 0.28 + fresnel * 0.14) * uSideGlowWeight;
-
-    gl_FragColor = vec4(lit + specCol + bevelTint, uOpacity);
-  }
-`;
-
-// Matching floor reflection shader for the solid 3D backing plaque
-const REFL_PLAQUE_VERTEX = /* glsl */ `
-  varying float vWorldY;
-
-  void main() {
-    vec4 worldPos = modelMatrix * vec4(position, 1.0);
-    vWorldY = worldPos.y;
-    gl_Position = projectionMatrix * viewMatrix * worldPos;
-  }
-`;
-
-const REFL_PLAQUE_FRAGMENT = /* glsl */ `
-  uniform float uFloorY;
-  uniform float uOpacity;
-
-  varying float vWorldY;
-
-  void main() {
-    float verticalFade = smoothstep(uFloorY - 2.3, uFloorY - 0.05, vWorldY);
-    float alpha = verticalFade * verticalFade * 0.22 * uOpacity;
-    if (alpha < 0.005) discard;
-    gl_FragColor = vec4(vec3(0.56, 0.53, 0.48), alpha);
   }
 `;
 
@@ -925,48 +806,6 @@ function createQuadrantPlaneGeometry(col: 0 | 1, row: 0 | 1): THREE.PlaneGeometr
   return geo;
 }
 
-function createRoundedPlaqueGeometry(
-  outerWidth: number,
-  outerHeight: number,
-  cornerRadius: number,
-  extrudeDepth: number,
-  bevelSize: number,
-  bevelThickness: number,
-  frontFaceZ: number
-): THREE.ExtrudeGeometry {
-  const w = outerWidth - bevelSize * 2;
-  const h = outerHeight - bevelSize * 2;
-  const hw = w / 2;
-  const hh = h / 2;
-  const r = Math.min(cornerRadius, hw * 0.4, hh * 0.4);
-
-  const shape = new THREE.Shape();
-  shape.moveTo(-hw + r, -hh);
-  shape.lineTo(hw - r, -hh);
-  shape.quadraticCurveTo(hw, -hh, hw, -hh + r);
-  shape.lineTo(hw, hh - r);
-  shape.quadraticCurveTo(hw, hh, hw - r, hh);
-  shape.lineTo(-hw + r, hh);
-  shape.quadraticCurveTo(-hw, hh, -hw, hh - r);
-  shape.lineTo(-hw, -hh + r);
-  shape.quadraticCurveTo(-hw, -hh, -hw + r, -hh);
-
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: extrudeDepth,
-    bevelEnabled: true,
-    bevelSegments: 3,
-    steps: 1,
-    bevelSize,
-    bevelThickness,
-    curveSegments: 8,
-  });
-
-  // Position front flat face cleanly at frontFaceZ (seated tightly behind raised bars with zero z-fighting)
-  geo.translate(0, 0, frontFaceZ - (extrudeDepth + bevelThickness));
-  geo.computeVertexNormals();
-  return geo;
-}
-
 function buildCubeTileSlots(cubeSize: number, tileThickness: number): CubeTileSlot[] {
   const half = cubeSize / 2;
   const quarter = cubeSize / 4;
@@ -1049,6 +888,67 @@ function pairTilesToBars(
   }
 
   return paired;
+}
+
+type GapRect = readonly [x: number, y: number, w: number, h: number];
+
+// Decomposes the empty space between the 24 logo bars (inside the logo's own bounds) into
+// a minimal set of axis-aligned rectangles so every gap can be filled flush & grid-aligned.
+function computeEmblemGapFillers(
+  bars: readonly EmblemBar[],
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number
+): GapRect[] {
+  const uniqSorted = (vals: number[], lo: number, hi: number): number[] =>
+    Array.from(new Set(vals))
+      .filter((v) => v >= lo && v <= hi)
+      .sort((a, b) => a - b);
+
+  const xs = uniqSorted([minX, maxX, ...bars.flatMap((b) => [b[0], b[0] + b[2]])], minX, maxX);
+  const ys = uniqSorted([minY, maxY, ...bars.flatMap((b) => [b[1], b[1] + b[3]])], minY, maxY);
+  const cols = xs.length - 1;
+  const rows = ys.length - 1;
+
+  const blocked: boolean[][] = [];
+  for (let j = 0; j < rows; j++) {
+    const row: boolean[] = [];
+    const cy = (ys[j] + ys[j + 1]) / 2;
+    for (let i = 0; i < cols; i++) {
+      const cx = (xs[i] + xs[i + 1]) / 2;
+      row.push(bars.some(([x, y, w, h]) => cx > x && cx < x + w && cy > y && cy < y + h));
+    }
+    blocked.push(row);
+  }
+
+  const rects: GapRect[] = [];
+  for (let j = 0; j < rows; j++) {
+    for (let i = 0; i < cols; i++) {
+      if (blocked[j][i]) continue;
+
+      let i1 = i;
+      while (i1 + 1 < cols && !blocked[j][i1 + 1]) i1++;
+
+      let j1 = j;
+      let canGrow = true;
+      while (canGrow && j1 + 1 < rows) {
+        for (let k = i; k <= i1; k++) {
+          if (blocked[j1 + 1][k]) {
+            canGrow = false;
+            break;
+          }
+        }
+        if (canGrow) j1++;
+      }
+
+      for (let jj = j; jj <= j1; jj++) {
+        for (let k = i; k <= i1; k++) blocked[jj][k] = true;
+      }
+      rects.push([xs[i], ys[j], xs[i1 + 1] - xs[i], ys[j1 + 1] - ys[j]]);
+    }
+  }
+  return rects;
 }
 
 function computeCubeTurnIndex(p: number): number {
@@ -1413,9 +1313,32 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   const sharedShineWeight = { value: prefersReducedMotion ? 1.0 : 0.0 };
   const sharedGlintPos = { value: new THREE.Vector3(2.5, 1.5, 3.2) };
 
-  const instancedIsTeal = new Float32Array(pieceCount);
-  const instancedMuteSideY = new Float32Array(pieceCount);
-  const instancedReflOpacity = new Float32Array(pieceCount);
+  // Flush, grid-aligned filler blocks closing every gap between the 24 bars (no outer frame)
+  const FILL_RECESS = 0.025; // tiny inset so each bar keeps a thin glowing outline
+  const FILL_DEPTH = 0.22 - FILL_RECESS;
+  const FILL_CENTER_Z = -0.11 + FILL_DEPTH / 2;
+  const gapFillers = computeEmblemGapFillers(EMBLEM_3D_BARS, 4, 4, 100, 96).map(
+    ([x, y, w, h]) => {
+      const cx = x + w / 2;
+      const cy = y + h / 2;
+      const dist = Math.hypot(cx - 52, cy - 50) / 66;
+      return {
+        localPos: new THREE.Vector3((cx - 50) * UNIT, -(cy - 50) * UNIT, FILL_CENTER_Z),
+        scale: new THREE.Vector3(w * UNIT, h * UNIT, FILL_DEPTH),
+        stagger: clamp01(dist) * 0.05,
+      };
+    }
+  );
+  const fillCount = gapFillers.length;
+  const totalInstances = pieceCount + fillCount;
+
+  const instancedIsTeal = new Float32Array(totalInstances);
+  const instancedMuteSideY = new Float32Array(totalInstances);
+  const instancedIsFill = new Float32Array(totalInstances);
+  const instancedReflOpacity = new Float32Array(totalInstances);
+  for (let f = 0; f < fillCount; f++) {
+    instancedIsFill[pieceCount + f] = 1.0;
+  }
 
   pairedPieces.forEach(({ bar, barIndex }, i) => {
     instancedIsTeal[i] = bar[5] ? 1.0 : 0.0;
@@ -1427,6 +1350,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   const logoBlockGeo = new THREE.BoxGeometry(1, 1, 1);
   logoBlockGeo.setAttribute('aIsTeal', new THREE.InstancedBufferAttribute(instancedIsTeal, 1));
   logoBlockGeo.setAttribute('aMuteSideY', new THREE.InstancedBufferAttribute(instancedMuteSideY, 1));
+  logoBlockGeo.setAttribute('aIsFill', new THREE.InstancedBufferAttribute(instancedIsFill, 1));
 
   const logoInstancedMat = new THREE.ShaderMaterial({
     uniforms: {
@@ -1439,7 +1363,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     fragmentShader: INSTANCED_BLOCK_FRAGMENT,
   });
 
-  const logoInstancedMesh = new THREE.InstancedMesh(logoBlockGeo, logoInstancedMat, pieceCount);
+  const logoInstancedMesh = new THREE.InstancedMesh(logoBlockGeo, logoInstancedMat, totalInstances);
   logoInstancedMesh.frustumCulled = false;
   logoInstancedMesh.visible = prefersReducedMotion;
   scene.add(logoInstancedMesh);
@@ -1447,6 +1371,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   // Build ONE InstancedMesh for ALL 24 reflected 3D logo blocks (1 draw call total!)
   const reflBlockGeo = new THREE.BoxGeometry(1, 1, 1);
   reflBlockGeo.setAttribute('aIsTeal', new THREE.InstancedBufferAttribute(instancedIsTeal, 1));
+  reflBlockGeo.setAttribute('aIsFill', new THREE.InstancedBufferAttribute(instancedIsFill, 1));
   const reflOpacityAttr = new THREE.InstancedBufferAttribute(instancedReflOpacity, 1);
   reflOpacityAttr.setUsage(THREE.DynamicDrawUsage);
   reflBlockGeo.setAttribute('aOpacity', reflOpacityAttr);
@@ -1462,62 +1387,11 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     depthWrite: false,
   });
 
-  const reflInstancedMesh = new THREE.InstancedMesh(reflBlockGeo, reflInstancedMat, pieceCount);
+  const reflInstancedMesh = new THREE.InstancedMesh(reflBlockGeo, reflInstancedMat, totalInstances);
   reflInstancedMesh.frustumCulled = false;
   reflInstancedMesh.visible = prefersReducedMotion;
   reflInstancedMesh.renderOrder = 2;
   reflectionRoot.add(reflInstancedMesh);
-
-  // Solid 3D beveled architectural backing plaque filling all open gaps behind the 24 raised logo bars
-  const plaqueCenterX = 2 * UNIT; // Exact SVG horizontal midpoint of bars [4..100] -> 52
-  const plaqueCenterY = 0; // Exact SVG vertical midpoint of bars [4..96] -> 50
-  const plaqueOuterW = 104 * UNIT; // Uniform 4-unit margin on left & right
-  const plaqueOuterH = 100 * UNIT; // Uniform 4-unit margin on top & bottom
-  const plaqueGeo = createRoundedPlaqueGeometry(
-    plaqueOuterW,
-    plaqueOuterH,
-    0.11,
-    0.068,
-    0.036,
-    0.036,
-    -0.088 // Bars span z ∈ [-0.11, +0.11], rooting cleanly 0.022 into plaque with zero gaps & zero z-fighting
-  );
-
-  const plaqueOpacityUniform = { value: prefersReducedMotion ? 1.0 : 0.0 };
-  const plaqueMat = new THREE.ShaderMaterial({
-    uniforms: {
-      uTime: sharedTimeUniform,
-      uOpacity: plaqueOpacityUniform,
-      uSideGlowWeight: sharedSideGlowWeight,
-      uHalfSize: { value: new THREE.Vector2(plaqueOuterW * 0.5, plaqueOuterH * 0.5) },
-      uGlintPos: sharedGlintPos,
-    },
-    vertexShader: PLAQUE_VERTEX,
-    fragmentShader: PLAQUE_FRAGMENT,
-    transparent: true,
-    depthWrite: prefersReducedMotion,
-  });
-
-  const plaqueMesh = new THREE.Mesh(plaqueGeo, plaqueMat);
-  plaqueMesh.visible = prefersReducedMotion;
-  scene.add(plaqueMesh);
-
-  const reflPlaqueMat = new THREE.ShaderMaterial({
-    uniforms: {
-      uFloorY: { value: yFloor },
-      uOpacity: plaqueOpacityUniform,
-    },
-    vertexShader: REFL_PLAQUE_VERTEX,
-    fragmentShader: REFL_PLAQUE_FRAGMENT,
-    side: THREE.DoubleSide,
-    transparent: true,
-    depthWrite: false,
-  });
-
-  const reflPlaqueMesh = new THREE.Mesh(plaqueGeo, reflPlaqueMat);
-  reflPlaqueMesh.visible = prefersReducedMotion;
-  reflPlaqueMesh.renderOrder = 1;
-  reflectionRoot.add(reflPlaqueMesh);
 
   const quadrantGeos: Record<string, THREE.PlaneGeometry> = {
     '0-0': createQuadrantPlaneGeometry(0, 0),
@@ -1709,8 +1583,9 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   const scaleA = new THREE.Vector3(tileSize, tileSize, tileThickness);
   const zeroScale = new THREE.Vector3(0, 0, 0);
   const instanceMatrix = new THREE.Matrix4();
-  const plaqueLocalOffset = new THREE.Vector3();
-  const plaqueWorldPos = new THREE.Vector3();
+  const fillLocal = new THREE.Vector3();
+  const fillPos = new THREE.Vector3();
+  const fillScale = new THREE.Vector3();
 
   let elapsedAccum = 0;
 
@@ -1889,6 +1764,42 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
       }
     }
 
+    // Gap-filler blocks glide forward from behind and lock flush between the bars
+    for (let f = 0; f < fillCount; f++) {
+      const filler = gapFillers[f];
+      const idx = pieceCount + f;
+      const t = prefersReducedMotion
+        ? 1
+        : smootherstep(0.78 + filler.stagger, 0.9 + filler.stagger, p);
+
+      if (t <= 0.001) {
+        instanceMatrix.compose(logoOrigin, logoQuat, zeroScale);
+        logoInstancedMesh.setMatrixAt(idx, instanceMatrix);
+        reflInstancedMesh.setMatrixAt(idx, instanceMatrix);
+        if (instancedReflOpacity[idx] !== 0) {
+          instancedReflOpacity[idx] = 0;
+          reflOpacityDirty = true;
+        }
+        continue;
+      }
+
+      anyBlockVisible = true;
+      fillLocal.copy(filler.localPos);
+      fillLocal.z -= (1 - t) * 0.45;
+      fillPos.copy(fillLocal).applyQuaternion(logoQuat).add(logoOrigin);
+      const s = 0.9 + 0.1 * t;
+      fillScale.set(filler.scale.x * s, filler.scale.y * s, filler.scale.z);
+      instanceMatrix.compose(fillPos, logoQuat, fillScale);
+      logoInstancedMesh.setMatrixAt(idx, instanceMatrix);
+      reflInstancedMesh.setMatrixAt(idx, instanceMatrix);
+
+      const nextOp = 0.28 * t;
+      if (Math.abs(instancedReflOpacity[idx] - nextOp) > 0.002) {
+        instancedReflOpacity[idx] = nextOp;
+        reflOpacityDirty = true;
+      }
+    }
+
     logoInstancedMesh.visible = anyBlockVisible;
     reflInstancedMesh.visible = anyBlockVisible;
     if (anyBlockVisible) {
@@ -1897,30 +1808,6 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
       if (reflOpacityDirty) {
         reflOpacityAttr.needsUpdate = true;
       }
-    }
-
-    // Solid 3D beveled backing plaque materializes smoothly behind the converging bars in Act 4
-    const plaqueT = prefersReducedMotion ? 1.0 : smootherstep(0.75, 0.91, p);
-    const showPlaque = plaqueT > 0.005;
-    plaqueMesh.visible = showPlaque;
-    reflPlaqueMesh.visible = showPlaque;
-    if (showPlaque) {
-      plaqueOpacityUniform.value = plaqueT;
-      plaqueMat.depthWrite = plaqueT > 0.72;
-
-      plaqueLocalOffset.set(plaqueCenterX, plaqueCenterY, -(1 - plaqueT) * 0.42);
-      plaqueWorldPos.copy(plaqueLocalOffset).applyQuaternion(logoQuat).add(logoOrigin);
-
-      const plaqueScaleXY = 0.88 + 0.12 * plaqueT;
-      const plaqueScaleZ = 0.35 + 0.65 * plaqueT;
-
-      plaqueMesh.position.copy(plaqueWorldPos);
-      plaqueMesh.quaternion.copy(logoQuat);
-      plaqueMesh.scale.set(plaqueScaleXY, plaqueScaleXY, plaqueScaleZ);
-
-      reflPlaqueMesh.position.copy(plaqueWorldPos);
-      reflPlaqueMesh.quaternion.copy(logoQuat);
-      reflPlaqueMesh.scale.set(plaqueScaleXY, plaqueScaleXY, plaqueScaleZ);
     }
 
     // Sweeping specular studio glint + glowing side walls + backlit spotlight halo in Act 4
@@ -1935,7 +1822,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
 
     emblemBacklight.visible = logoShineWeight > 0.005;
     if (emblemBacklight.visible) {
-      emblemBacklightMat.opacity = logoShineWeight * 0.78;
+      emblemBacklightMat.opacity = logoShineWeight;
       emblemBacklight.position.set(0, 0.22 + floatY * 0.5, -0.95);
     }
 
