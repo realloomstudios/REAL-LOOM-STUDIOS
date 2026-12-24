@@ -820,39 +820,28 @@ function createStudioEnvMap(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTar
   pmrem.compileEquirectangularShader();
 
   const envScene = new THREE.Scene();
-  // Soft studio slate dome (never pitch black!) so machined charcoal surfaces always separate cleanly from #141416
-  envScene.background = new THREE.Color(0x32363e);
+  // Deep dark studio dome so piano-black metallic bars stay true rich black while sharp softbox strips create crisp glossy shine
+  envScene.background = new THREE.Color(0x090a0c);
 
   const stripMatBright = new THREE.MeshBasicMaterial({ color: 0xfffcf5, side: THREE.DoubleSide });
-  const stripMatBeige = new THREE.MeshBasicMaterial({ color: 0xe8d7bd, side: THREE.DoubleSide });
-  const stripMatSoft = new THREE.MeshBasicMaterial({ color: 0x9aa0aa, side: THREE.DoubleSide });
+  const stripMatBeige = new THREE.MeshBasicMaterial({ color: 0xe2cfb4, side: THREE.DoubleSide });
 
-  const topStrip = new THREE.Mesh(new THREE.PlaneGeometry(16, 4.5), stripMatBright);
-  topStrip.position.set(1.5, 5.5, 5.0);
+  const topStrip = new THREE.Mesh(new THREE.PlaneGeometry(14, 2.2), stripMatBright);
+  topStrip.position.set(2.2, 6.2, 4.8);
   topStrip.lookAt(0, 0, 0);
   envScene.add(topStrip);
 
-  const frontSoftbox = new THREE.Mesh(new THREE.PlaneGeometry(12, 8), stripMatSoft);
-  frontSoftbox.position.set(-1.5, 0.5, 9.5);
-  frontSoftbox.lookAt(0, 0, 0);
-  envScene.add(frontSoftbox);
-
-  const diagStrip = new THREE.Mesh(new THREE.PlaneGeometry(4.5, 14), stripMatBeige);
-  diagStrip.position.set(-6.0, 2.2, 5.5);
+  const diagStrip = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 12), stripMatBeige);
+  diagStrip.position.set(-6.8, 2.5, 5.2);
   diagStrip.lookAt(0, 0, 0);
   envScene.add(diagStrip);
 
-  const rightAccent = new THREE.Mesh(new THREE.PlaneGeometry(4.0, 12), stripMatBright);
-  rightAccent.position.set(6.8, -0.5, 5.5);
+  const rightAccent = new THREE.Mesh(new THREE.PlaneGeometry(2.0, 9.5), stripMatBright);
+  rightAccent.position.set(7.4, -1.0, 5.0);
   rightAccent.lookAt(0, 0, 0);
   envScene.add(rightAccent);
 
-  const lowerFill = new THREE.Mesh(new THREE.PlaneGeometry(14, 3.2), stripMatSoft);
-  lowerFill.position.set(0, -5.2, 5.5);
-  lowerFill.lookAt(0, 0, 0);
-  envScene.add(lowerFill);
-
-  const envRT = pmrem.fromScene(envScene, 0.04);
+  const envRT = pmrem.fromScene(envScene, 0.025);
   disposeObjectResources(envScene);
   pmrem.dispose();
   return envRT;
@@ -1085,24 +1074,24 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   camera.position.set(0, 0.35, isMobile ? 8.2 : 8.1);
   camera.lookAt(0, -0.32, 0);
 
-  // Studio softbox lighting + gliding specular glint for high-contrast metallic logo visibility
-  const hemiLight = new THREE.HemisphereLight(0xf8f5ee, 0x454954, 1.35);
+  // Focused studio lighting: keeps black blocks true glossy obsidian-black while carving crisp specular sheen
+  const hemiLight = new THREE.HemisphereLight(0xf3f0e9, 0x16171a, 0.75);
   scene.add(hemiLight);
 
-  const keyLight = new THREE.DirectionalLight(0xfffdf8, 2.2);
-  keyLight.position.set(4.0, 5.8, 9.0);
+  const keyLight = new THREE.DirectionalLight(0xfffdf8, 1.85);
+  keyLight.position.set(4.2, 6.2, 8.5);
   scene.add(keyLight);
 
-  const fillLight = new THREE.DirectionalLight(0xefe9dd, 1.35);
-  fillLight.position.set(-5.0, -2.0, 8.5);
+  const fillLight = new THREE.DirectionalLight(0xeae6dc, 0.6);
+  fillLight.position.set(-5.0, -2.5, 8.0);
   scene.add(fillLight);
 
-  const glintLight = new THREE.PointLight(0xfffaf0, 0, 18, 1.35);
-  glintLight.position.set(2.5, 1.5, 3.4);
+  const glintLight = new THREE.PointLight(0xfffaf0, 0, 16, 1.45);
+  glintLight.position.set(2.5, 1.5, 3.2);
   scene.add(glintLight);
 
-  const beigeRimLight = new THREE.PointLight(0xd8c3a5, 10, 22, 1.45);
-  beigeRimLight.position.set(4.2, -1.0, 4.8);
+  const beigeRimLight = new THREE.PointLight(0xd8c3a5, 7, 20, 1.5);
+  beigeRimLight.position.set(4.2, -1.0, 4.5);
   scene.add(beigeRimLight);
 
   // 1. Subtle Undulating Particle-Mesh Wave Ribbon in Background
@@ -1235,26 +1224,27 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     '1-1': createQuadrantPlaneGeometry(1, 1),
   };
 
+  // True glossy piano-black bars + jewel-like glossy brand teal (#16ABA4)
   const matCharcoal3D = new THREE.MeshPhysicalMaterial({
-    color: 0x676c76,
-    emissive: 0x2a2d34,
-    emissiveIntensity: 0.58,
-    metalness: 0.56,
-    roughness: 0.24,
+    color: 0x16171a,
+    emissive: 0x050507,
+    emissiveIntensity: 0.2,
+    metalness: 0.78,
+    roughness: 0.16,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.12,
-    envMapIntensity: 1.65,
+    clearcoatRoughness: 0.08,
+    envMapIntensity: 1.45,
   });
 
   const matTeal3D = new THREE.MeshPhysicalMaterial({
     color: 0x16aba4,
     emissive: 0x16aba4,
-    emissiveIntensity: 0.34,
+    emissiveIntensity: 0.22,
     metalness: 0.28,
     roughness: 0.18,
     clearcoat: 1.0,
     clearcoatRoughness: 0.1,
-    envMapIntensity: 1.4,
+    envMapIntensity: 1.25,
   });
 
   const sharedSkinTimeUniform = { value: 0 };
@@ -1345,7 +1335,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     const reflRoot = new THREE.Group();
     const reflBodyMat = new THREE.ShaderMaterial({
       uniforms: {
-        uColor: { value: new THREE.Color(isTeal ? 0x16aba4 : 0x4c515a) },
+        uColor: { value: new THREE.Color(isTeal ? 0x16aba4 : 0x17181c) },
         uFloorY: { value: yFloor },
         uOpacity: { value: 0 },
       },
@@ -1408,30 +1398,30 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     };
   });
 
-  // Soft luminous backlight aura directly behind the Act 4 emblem so its full 3D silhouette pops cleanly
+  // Rich luminous studio spotlight backdrop directly behind the black Act 4 emblem so every black block pops in crisp relief
   const auraCanvas = document.createElement('canvas');
-  auraCanvas.width = 256;
-  auraCanvas.height = 256;
+  auraCanvas.width = 512;
+  auraCanvas.height = 512;
   const aCtx = auraCanvas.getContext('2d');
   if (aCtx) {
-    const ag = aCtx.createRadialGradient(128, 128, 14, 128, 128, 124);
-    ag.addColorStop(0, 'rgba(22, 171, 164, 0.42)');
-    ag.addColorStop(0.42, 'rgba(216, 195, 165, 0.20)');
-    ag.addColorStop(0.75, 'rgba(22, 171, 164, 0.06)');
-    ag.addColorStop(1, 'rgba(20, 20, 22, 0)');
+    const ag = aCtx.createRadialGradient(256, 256, 16, 256, 256, 224);
+    ag.addColorStop(0.0, 'rgba(232, 223, 207, 0.58)');
+    ag.addColorStop(0.32, 'rgba(138, 206, 200, 0.40)');
+    ag.addColorStop(0.58, 'rgba(28, 146, 142, 0.18)');
+    ag.addColorStop(0.82, 'rgba(22, 92, 92, 0.04)');
+    ag.addColorStop(1.0, 'rgba(20, 20, 22, 0)');
     aCtx.fillStyle = ag;
-    aCtx.fillRect(0, 0, 256, 256);
+    aCtx.fillRect(0, 0, 512, 512);
   }
   const auraTex = new THREE.CanvasTexture(auraCanvas);
   const emblemBacklightMat = new THREE.MeshBasicMaterial({
     map: auraTex,
     transparent: true,
-    opacity: prefersReducedMotion ? 0.92 : 0,
+    opacity: prefersReducedMotion ? 1.0 : 0,
     depthWrite: false,
-    blending: THREE.AdditiveBlending,
   });
-  const emblemBacklight = new THREE.Mesh(new THREE.PlaneGeometry(5.8, 5.8), emblemBacklightMat);
-  emblemBacklight.position.set(0, 0.22, -0.9);
+  const emblemBacklight = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 6.4), emblemBacklightMat);
+  emblemBacklight.position.set(0, 0.22, -0.95);
   scene.add(emblemBacklight);
 
   // Soft glossy floor glow pool
@@ -1678,17 +1668,17 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
       }
     }
 
-    // Sweeping specular studio glint + luminous extruded side-wall glow + soft backlight halo in Act 4
+    // Sweeping specular studio glint + luminous extruded side-wall glow + gallery spotlight backdrop in Act 4
     const logoShineWeight = smootherstep(0.68, 0.88, p);
     sharedSideGlowWeightUniform.value = smootherstep(0.58, 0.86, p);
-    emblemBacklightMat.opacity = logoShineWeight * 0.92;
-    emblemBacklight.position.set(0, 0.22 + floatY * 0.5, -0.9);
+    emblemBacklightMat.opacity = logoShineWeight;
+    emblemBacklight.position.set(0, 0.22 + floatY * 0.5, -0.95);
     glintLight.position.set(
       Math.sin(elapsed * 0.9) * 3.6,
       Math.cos(elapsed * 0.68) * 2.2 + 0.5,
-      3.4
+      3.2
     );
-    glintLight.intensity = 26 * logoShineWeight;
+    glintLight.intensity = 22 * logoShineWeight;
 
     beigeRimLight.position.y = -1.0 + Math.cos(elapsed * 0.55) * 0.9;
     waveUniforms.uTime.value = elapsed;
