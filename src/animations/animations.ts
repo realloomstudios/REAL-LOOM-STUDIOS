@@ -271,7 +271,7 @@ export function initPortfolioAnimations(
           trigger: stage,
           start: 'top 72px',
           end: 'bottom bottom',
-          scrub: 0.45,
+          scrub: true,
           animation: tl,
           onUpdate: (self) => {
             const idx = self.progress < 0.34 ? 0 : self.progress < 0.72 ? 1 : 2;
@@ -296,7 +296,7 @@ export function initPortfolioAnimations(
               trigger: card,
               start: 'top 90%',
               end: 'top 55%',
-              scrub: 0.45,
+              scrub: true,
             },
           }
         );

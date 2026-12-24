@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import type { MouseEvent } from 'react';
 import { initLoomCinema } from '../animations/loomCinemaScene';
 import type { LoomCinemaController } from '../animations/loomCinemaScene';
@@ -19,10 +19,12 @@ export function LoomCinema() {
   const beat2Ref = useRef<HTMLDivElement | null>(null);
   const beat3Ref = useRef<HTMLDivElement | null>(null);
   const beat4Ref = useRef<HTMLDivElement | null>(null);
+  const dot0Ref = useRef<HTMLButtonElement | null>(null);
+  const dot1Ref = useRef<HTMLButtonElement | null>(null);
+  const dot2Ref = useRef<HTMLButtonElement | null>(null);
+  const dot3Ref = useRef<HTMLButtonElement | null>(null);
   const skipBtnRef = useRef<HTMLButtonElement | null>(null);
   const controllerRef = useRef<LoomCinemaController | null>(null);
-
-  const [activeBeat, setActiveBeat] = useState<number>(0);
 
   useEffect(() => {
     const section = sectionRef.current;
@@ -32,9 +34,26 @@ export function LoomCinema() {
     const b2 = beat2Ref.current;
     const b3 = beat3Ref.current;
     const b4 = beat4Ref.current;
+    const d0 = dot0Ref.current;
+    const d1 = dot1Ref.current;
+    const d2 = dot2Ref.current;
+    const d3 = dot3Ref.current;
     const skipButton = skipBtnRef.current;
 
-    if (!section || !stage || !canvas || !b1 || !b2 || !b3 || !b4 || !skipButton) {
+    if (
+      !section ||
+      !stage ||
+      !canvas ||
+      !b1 ||
+      !b2 ||
+      !b3 ||
+      !b4 ||
+      !d0 ||
+      !d1 ||
+      !d2 ||
+      !d3 ||
+      !skipButton
+    ) {
       return;
     }
 
@@ -43,8 +62,8 @@ export function LoomCinema() {
       stage,
       canvas,
       beats: [b1, b2, b3, b4],
+      dotButtons: [d0, d1, d2, d3],
       skipButton,
-      onActiveBeatChange: setActiveBeat,
     });
     controllerRef.current = controller;
 
@@ -66,6 +85,8 @@ export function LoomCinema() {
   const handleSelectBeat = (beatIndex: number) => {
     controllerRef.current?.goToBeat(beatIndex);
   };
+
+  const dotRefs = [dot0Ref, dot1Ref, dot2Ref, dot3Ref] as const;
 
   return (
     <section
@@ -128,14 +149,13 @@ export function LoomCinema() {
                 {CHAPTER_LABELS.map((label, idx) => (
                   <button
                     key={label}
+                    ref={dotRefs[idx]}
                     type="button"
                     className={
-                      activeBeat === idx
-                        ? 'loom-cinema__dot loom-cinema__dot--active'
-                        : 'loom-cinema__dot'
+                      idx === 0 ? 'loom-cinema__dot loom-cinema__dot--active' : 'loom-cinema__dot'
                     }
                     aria-label={`Jump to chapter ${idx + 1}: ${label}`}
-                    aria-pressed={activeBeat === idx}
+                    aria-pressed={idx === 0}
                     onClick={() => handleSelectBeat(idx)}
                   />
                 ))}
@@ -151,7 +171,7 @@ export function LoomCinema() {
             </div>
           </div>
 
-          {/* Right Column: Dedicated Silky 3D Orb & Emblem Stage */}
+          {/* Right Column: Opaque DirectComposition 3D Stage */}
           <div ref={stageRef} className="loom-cinema__stage" aria-hidden="true">
             <canvas ref={canvasRef} className="loom-cinema__canvas" />
           </div>

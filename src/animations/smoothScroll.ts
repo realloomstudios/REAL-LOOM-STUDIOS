@@ -13,8 +13,8 @@ let activeLenis: Lenis | null = null;
 let tickerHandler: ((time: number) => void) | null = null;
 let refCount = 0;
 
-function easeInOutCubic(t: number): number {
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+function easeInOutQuint(t: number): number {
+  return t < 0.5 ? 16 * t * t * t * t * t : 1 - Math.pow(-2 * t + 2, 5) / 2;
 }
 
 export function acquireSmoothScroll(): () => void {
@@ -23,8 +23,9 @@ export function acquireSmoothScroll(): () => void {
 
   if (!reducedMotion && !activeLenis) {
     const lenis = new Lenis({
-      lerp: 0.085,
-      wheelMultiplier: 0.92,
+      lerp: 0.065,
+      wheelMultiplier: 0.85,
+      touchMultiplier: 1.15,
       smoothWheel: true,
       syncTouch: false,
       autoRaf: false,
@@ -36,7 +37,7 @@ export function acquireSmoothScroll(): () => void {
       lenis.raf(time * 1000);
     };
 
-    // Priority `true` ensures Lenis updates scroll position BEFORE Three.js & GSAP listeners on the same vsync tick
+    // Priority `true` ensures Lenis advances sub-pixel scroll BEFORE Three.js & GSAP read it on the same vsync tick
     gsap.ticker.add(onTick, false, true);
     gsap.ticker.lagSmoothing(0);
 
@@ -57,6 +58,11 @@ export function acquireSmoothScroll(): () => void {
   };
 }
 
+// Pure in-memory IEEE-754 sub-pixel float scroll position (ZERO DOM layout reflow & ZERO integer-pixel quantization!)
+export function getSmoothScrollY(): number {
+  return activeLenis ? activeLenis.animatedScroll : window.scrollY;
+}
+
 export function smoothScrollTo(targetY: number, options?: ScrollOptions): void {
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const clampedY = Math.max(0, Math.round(targetY));
@@ -68,21 +74,16 @@ export function smoothScrollTo(targetY: number, options?: ScrollOptions): void {
     return;
   }
 
-  const dist = Math.abs(clampedY - window.scrollY);
-  const duration = options?.duration ?? Math.min(1.25, Math.max(0.65, dist / 1900));
+  const dist = Math.abs(clampedY - activeLenis.animatedScroll);
+  const duration = options?.duration ?? Math.min(1.4, Math.max(0.75, dist / 1600));
 
   activeLenis.scrollTo(clampedY, {
     duration,
-    easing: easeInOutCubic,
+    easing: easeInOutQuint,
     force: false,
     onComplete: () => {
       ScrollTrigger.update();
       options?.onComplete?.();
     },
   });
-}
-
-export function stopSmoothScrollMotion(): void {
-  activeLenis?.stop();
-  activeLenis?.start();
 }

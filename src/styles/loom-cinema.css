@@ -16,18 +16,7 @@
   width: 100%;
   overflow: hidden;
   contain: layout style;
-  background:
-    radial-gradient(
-      circle at 72% 46%,
-      rgba(22, 171, 164, 0.16) 0%,
-      rgba(22, 171, 164, 0.045) 28%,
-      rgba(20, 20, 22, 0) 56%
-    ),
-    radial-gradient(
-      circle at 60% 58%,
-      rgba(216, 195, 165, 0.085) 0%,
-      rgba(20, 20, 22, 0) 44%
-    );
+  background-color: var(--color-ink-deep);
 }
 
 .loom-cinema__layout {
@@ -191,7 +180,7 @@
   color: var(--color-paper);
 }
 
-/* Right Column: Dedicated 3D Stage (Zero Overlap with Text) */
+/* Right Column: Dedicated DirectComposition 3D Stage (No CSS mask-image offscreen copy!) */
 .loom-cinema__stage {
   order: 1;
   position: relative;
@@ -201,8 +190,6 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  -webkit-mask-image: radial-gradient(ellipse 56% 56% at 50% 50%, #000 76%, transparent 100%);
-  mask-image: radial-gradient(ellipse 56% 56% at 50% 50%, #000 76%, transparent 100%);
 }
 
 @media (min-width: 960px) {
