@@ -236,8 +236,8 @@ const SIDE_GLOW_FRAGMENT_SHADER = /* glsl */ `
     float pulse = 0.9 + 0.1 * sin(uTime * 1.9 + vLocalPos.x * 2.4 + vLocalPos.y * 2.4);
     float facing = 0.72 + 0.28 * abs(dot(normalize(vWorldNormal), normalize(vViewDir)));
 
-    vec3 unlitSide = vec3(0.12, 0.14, 0.15);
-    vec3 glowCol = mix(uCoreColor, uEdgeColor, zRim * 0.78) * (1.22 * pulse * facing);
+    vec3 unlitSide = vec3(0.14, 0.16, 0.18);
+    vec3 glowCol = mix(uCoreColor, uEdgeColor, zRim * 0.82) * (1.38 * pulse * facing);
     vec3 color = mix(unlitSide, glowCol, uGlowWeight);
     gl_FragColor = vec4(color, 1.0);
   }
@@ -820,33 +820,39 @@ function createStudioEnvMap(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTar
   pmrem.compileEquirectangularShader();
 
   const envScene = new THREE.Scene();
-  envScene.background = new THREE.Color(0x0f1013);
+  // Soft studio slate dome (never pitch black!) so machined charcoal surfaces always separate cleanly from #141416
+  envScene.background = new THREE.Color(0x32363e);
 
-  const stripMatBright = new THREE.MeshBasicMaterial({ color: 0xfbf8f1, side: THREE.DoubleSide });
-  const stripMatBeige = new THREE.MeshBasicMaterial({ color: 0xe2cfb4, side: THREE.DoubleSide });
-  const stripMatSoft = new THREE.MeshBasicMaterial({ color: 0x737882, side: THREE.DoubleSide });
+  const stripMatBright = new THREE.MeshBasicMaterial({ color: 0xfffcf5, side: THREE.DoubleSide });
+  const stripMatBeige = new THREE.MeshBasicMaterial({ color: 0xe8d7bd, side: THREE.DoubleSide });
+  const stripMatSoft = new THREE.MeshBasicMaterial({ color: 0x9aa0aa, side: THREE.DoubleSide });
 
-  const topStrip = new THREE.Mesh(new THREE.PlaneGeometry(14, 3.2), stripMatBright);
-  topStrip.position.set(1.8, 5.8, 4.5);
+  const topStrip = new THREE.Mesh(new THREE.PlaneGeometry(16, 4.5), stripMatBright);
+  topStrip.position.set(1.5, 5.5, 5.0);
   topStrip.lookAt(0, 0, 0);
   envScene.add(topStrip);
 
-  const diagStrip = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 13), stripMatBeige);
-  diagStrip.position.set(-6.2, 2.2, 5.5);
+  const frontSoftbox = new THREE.Mesh(new THREE.PlaneGeometry(12, 8), stripMatSoft);
+  frontSoftbox.position.set(-1.5, 0.5, 9.5);
+  frontSoftbox.lookAt(0, 0, 0);
+  envScene.add(frontSoftbox);
+
+  const diagStrip = new THREE.Mesh(new THREE.PlaneGeometry(4.5, 14), stripMatBeige);
+  diagStrip.position.set(-6.0, 2.2, 5.5);
   diagStrip.lookAt(0, 0, 0);
   envScene.add(diagStrip);
 
-  const rightAccent = new THREE.Mesh(new THREE.PlaneGeometry(2.8, 10.5), stripMatBright);
-  rightAccent.position.set(7.2, -0.8, 5.2);
+  const rightAccent = new THREE.Mesh(new THREE.PlaneGeometry(4.0, 12), stripMatBright);
+  rightAccent.position.set(6.8, -0.5, 5.5);
   rightAccent.lookAt(0, 0, 0);
   envScene.add(rightAccent);
 
-  const lowerFill = new THREE.Mesh(new THREE.PlaneGeometry(12, 2.2), stripMatSoft);
-  lowerFill.position.set(0, -5.5, 5.2);
+  const lowerFill = new THREE.Mesh(new THREE.PlaneGeometry(14, 3.2), stripMatSoft);
+  lowerFill.position.set(0, -5.2, 5.5);
   lowerFill.lookAt(0, 0, 0);
   envScene.add(lowerFill);
 
-  const envRT = pmrem.fromScene(envScene, 0.035);
+  const envRT = pmrem.fromScene(envScene, 0.04);
   disposeObjectResources(envScene);
   pmrem.dispose();
   return envRT;
@@ -1079,24 +1085,24 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   camera.position.set(0, 0.35, isMobile ? 8.2 : 8.1);
   camera.lookAt(0, -0.32, 0);
 
-  // Studio softbox lighting + gliding specular glint for glossy metallic logo shine
-  const hemiLight = new THREE.HemisphereLight(0xf3f0e9, 0x26282e, 0.95);
+  // Studio softbox lighting + gliding specular glint for high-contrast metallic logo visibility
+  const hemiLight = new THREE.HemisphereLight(0xf8f5ee, 0x454954, 1.35);
   scene.add(hemiLight);
 
-  const keyLight = new THREE.DirectionalLight(0xf8f5ee, 1.85);
-  keyLight.position.set(4.2, 6.2, 8.5);
+  const keyLight = new THREE.DirectionalLight(0xfffdf8, 2.2);
+  keyLight.position.set(4.0, 5.8, 9.0);
   scene.add(keyLight);
 
-  const fillLight = new THREE.DirectionalLight(0xeae6dc, 0.85);
-  fillLight.position.set(-5.2, -2.8, 7.5);
+  const fillLight = new THREE.DirectionalLight(0xefe9dd, 1.35);
+  fillLight.position.set(-5.0, -2.0, 8.5);
   scene.add(fillLight);
 
-  const glintLight = new THREE.PointLight(0xfffaf0, 0, 16, 1.45);
-  glintLight.position.set(2.5, 1.5, 3.2);
+  const glintLight = new THREE.PointLight(0xfffaf0, 0, 18, 1.35);
+  glintLight.position.set(2.5, 1.5, 3.4);
   scene.add(glintLight);
 
-  const beigeRimLight = new THREE.PointLight(0xd8c3a5, 8, 20, 1.5);
-  beigeRimLight.position.set(4.2, -1.0, 4.5);
+  const beigeRimLight = new THREE.PointLight(0xd8c3a5, 10, 22, 1.45);
+  beigeRimLight.position.set(4.2, -1.0, 4.8);
   scene.add(beigeRimLight);
 
   // 1. Subtle Undulating Particle-Mesh Wave Ribbon in Background
@@ -1230,25 +1236,25 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   };
 
   const matCharcoal3D = new THREE.MeshPhysicalMaterial({
-    color: 0x36373a,
-    emissive: 0x101114,
-    emissiveIntensity: 0.28,
-    metalness: 0.72,
-    roughness: 0.22,
+    color: 0x676c76,
+    emissive: 0x2a2d34,
+    emissiveIntensity: 0.58,
+    metalness: 0.56,
+    roughness: 0.24,
     clearcoat: 1.0,
     clearcoatRoughness: 0.12,
-    envMapIntensity: 1.45,
+    envMapIntensity: 1.65,
   });
 
   const matTeal3D = new THREE.MeshPhysicalMaterial({
     color: 0x16aba4,
     emissive: 0x16aba4,
-    emissiveIntensity: 0.26,
-    metalness: 0.32,
+    emissiveIntensity: 0.34,
+    metalness: 0.28,
     roughness: 0.18,
     clearcoat: 1.0,
     clearcoatRoughness: 0.1,
-    envMapIntensity: 1.35,
+    envMapIntensity: 1.4,
   });
 
   const sharedSkinTimeUniform = { value: 0 };
@@ -1339,7 +1345,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     const reflRoot = new THREE.Group();
     const reflBodyMat = new THREE.ShaderMaterial({
       uniforms: {
-        uColor: { value: new THREE.Color(isTeal ? 0x16aba4 : 0x26282c) },
+        uColor: { value: new THREE.Color(isTeal ? 0x16aba4 : 0x4c515a) },
         uFloorY: { value: yFloor },
         uOpacity: { value: 0 },
       },
@@ -1401,6 +1407,32 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
       tumbleSign: idx % 2 === 0 ? 1 : -1,
     };
   });
+
+  // Soft luminous backlight aura directly behind the Act 4 emblem so its full 3D silhouette pops cleanly
+  const auraCanvas = document.createElement('canvas');
+  auraCanvas.width = 256;
+  auraCanvas.height = 256;
+  const aCtx = auraCanvas.getContext('2d');
+  if (aCtx) {
+    const ag = aCtx.createRadialGradient(128, 128, 14, 128, 128, 124);
+    ag.addColorStop(0, 'rgba(22, 171, 164, 0.42)');
+    ag.addColorStop(0.42, 'rgba(216, 195, 165, 0.20)');
+    ag.addColorStop(0.75, 'rgba(22, 171, 164, 0.06)');
+    ag.addColorStop(1, 'rgba(20, 20, 22, 0)');
+    aCtx.fillStyle = ag;
+    aCtx.fillRect(0, 0, 256, 256);
+  }
+  const auraTex = new THREE.CanvasTexture(auraCanvas);
+  const emblemBacklightMat = new THREE.MeshBasicMaterial({
+    map: auraTex,
+    transparent: true,
+    opacity: prefersReducedMotion ? 0.92 : 0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const emblemBacklight = new THREE.Mesh(new THREE.PlaneGeometry(5.8, 5.8), emblemBacklightMat);
+  emblemBacklight.position.set(0, 0.22, -0.9);
+  scene.add(emblemBacklight);
 
   // Soft glossy floor glow pool
   const poolCanvas = document.createElement('canvas');
@@ -1646,15 +1678,17 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
       }
     }
 
-    // Sweeping specular studio glint + luminous extruded side-wall glow igniting in Act 4
+    // Sweeping specular studio glint + luminous extruded side-wall glow + soft backlight halo in Act 4
     const logoShineWeight = smootherstep(0.68, 0.88, p);
     sharedSideGlowWeightUniform.value = smootherstep(0.58, 0.86, p);
+    emblemBacklightMat.opacity = logoShineWeight * 0.92;
+    emblemBacklight.position.set(0, 0.22 + floatY * 0.5, -0.9);
     glintLight.position.set(
       Math.sin(elapsed * 0.9) * 3.6,
       Math.cos(elapsed * 0.68) * 2.2 + 0.5,
-      3.1
+      3.4
     );
-    glintLight.intensity = 22 * logoShineWeight;
+    glintLight.intensity = 26 * logoShineWeight;
 
     beigeRimLight.position.y = -1.0 + Math.cos(elapsed * 0.55) * 0.9;
     waveUniforms.uTime.value = elapsed;
