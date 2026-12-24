@@ -205,6 +205,44 @@ const SKIN_FRAGMENT_SHADER = /* glsl */ `
   }
 `;
 
+// Luminous edge-lit side-wall shader for all 24 extruded 3D logo blocks
+const SIDE_GLOW_VERTEX_SHADER = /* glsl */ `
+  varying vec3 vLocalPos;
+  varying vec3 vWorldNormal;
+  varying vec3 vViewDir;
+
+  void main() {
+    vLocalPos = position;
+    vec4 worldPos = modelMatrix * vec4(position, 1.0);
+    vWorldNormal = normalize(mat3(modelMatrix) * normal);
+    vViewDir = normalize(cameraPosition - worldPos.xyz);
+    gl_Position = projectionMatrix * viewMatrix * worldPos;
+  }
+`;
+
+const SIDE_GLOW_FRAGMENT_SHADER = /* glsl */ `
+  uniform vec3 uCoreColor;
+  uniform vec3 uEdgeColor;
+  uniform float uTime;
+  uniform float uGlowWeight;
+
+  varying vec3 vLocalPos;
+  varying vec3 vWorldNormal;
+  varying vec3 vViewDir;
+
+  void main() {
+    // 0 along the mid-depth of the extruded wall, 1 right at the front & back edges
+    float zRim = smoothstep(0.32, 1.0, abs(vLocalPos.z) * 2.0);
+    float pulse = 0.9 + 0.1 * sin(uTime * 1.9 + vLocalPos.x * 2.4 + vLocalPos.y * 2.4);
+    float facing = 0.72 + 0.28 * abs(dot(normalize(vWorldNormal), normalize(vViewDir)));
+
+    vec3 unlitSide = vec3(0.12, 0.14, 0.15);
+    vec3 glowCol = mix(uCoreColor, uEdgeColor, zRim * 0.78) * (1.22 * pulse * facing);
+    vec3 color = mix(unlitSide, glowCol, uGlowWeight);
+    gl_FragColor = vec4(color, 1.0);
+  }
+`;
+
 // Subtle undulating dotted particle-wave ribbon behind the cube & emblem
 const WAVE_VERTEX_SHADER = /* glsl */ `
   uniform float uTime;
@@ -1214,17 +1252,71 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   });
 
   const sharedSkinTimeUniform = { value: 0 };
+  const sharedSideGlowWeightUniform = { value: prefersReducedMotion ? 1.0 : 0.0 };
+
+  // Luminous glowing extruded side walls (+X, -X, +Y, -Y) paired with glossy clearcoat front/back (+Z, -Z)
+  const matCharcoalSideGlow = new THREE.ShaderMaterial({
+    uniforms: {
+      uCoreColor: { value: new THREE.Color(0x16aba4) },
+      uEdgeColor: { value: new THREE.Color(0x7efcf4) },
+      uTime: sharedSkinTimeUniform,
+      uGlowWeight: sharedSideGlowWeightUniform,
+    },
+    vertexShader: SIDE_GLOW_VERTEX_SHADER,
+    fragmentShader: SIDE_GLOW_FRAGMENT_SHADER,
+  });
+
+  const matTealSideGlow = new THREE.ShaderMaterial({
+    uniforms: {
+      uCoreColor: { value: new THREE.Color(0x4bf4eb) },
+      uEdgeColor: { value: new THREE.Color(0xf2fffd) },
+      uTime: sharedSkinTimeUniform,
+      uGlowWeight: sharedSideGlowWeightUniform,
+    },
+    vertexShader: SIDE_GLOW_VERTEX_SHADER,
+    fragmentShader: SIDE_GLOW_FRAGMENT_SHADER,
+  });
+
+  // BoxGeometry material order: [+X, -X, +Y, -Y, +Z (front), -Z (back)]
+  const charcoalBlockMats: THREE.Material[] = [
+    matCharcoalSideGlow,
+    matCharcoalSideGlow,
+    matCharcoalSideGlow,
+    matCharcoalSideGlow,
+    matCharcoal3D,
+    matCharcoal3D,
+  ];
+
+  const tealBlockMats: THREE.Material[] = [
+    matTealSideGlow,
+    matTealSideGlow,
+    matTealSideGlow,
+    matTealSideGlow,
+    matTeal3D,
+    matTeal3D,
+  ];
+
   const tileSlots = buildCubeTileSlots(cubeSize, tileThickness);
   const pairedPieces = pairTilesToBars(tileSlots, EMBLEM_3D_BARS, UNIT);
 
-  const pieces: MorphPiece[] = pairedPieces.map(({ tile, bar }, idx) => {
+  const pieces: MorphPiece[] = pairedPieces.map(({ tile, bar, barIndex }, idx) => {
     const [x, y, w, h, zOff, isTeal] = bar;
     const depth = 0.22;
     const faceTex = orderedFaces[tile.faceIndex].texture;
     const quadGeo = quadrantGeos[`${tile.col}-${tile.row}`];
 
+    // Keep interior touching faces of the 4 split L-stems non-glowing so L-corners show zero seam
+    let blockMats: THREE.Material[] = isTeal ? tealBlockMats : charcoalBlockMats;
+    if (barIndex === 1 || barIndex === 14) {
+      blockMats = [...charcoalBlockMats];
+      blockMats[2] = matCharcoal3D; // hidden +Y face touching top L-cap
+    } else if (barIndex === 3 || barIndex === 16) {
+      blockMats = [...charcoalBlockMats];
+      blockMats[3] = matCharcoal3D; // hidden -Y face touching bottom L-cap
+    }
+
     const root = new THREE.Group();
-    const bodyMesh = new THREE.Mesh(unitBoxGeo, isTeal ? matTeal3D : matCharcoal3D);
+    const bodyMesh = new THREE.Mesh(unitBoxGeo, blockMats);
 
     const skinMat = new THREE.ShaderMaterial({
       uniforms: {
@@ -1554,8 +1646,9 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
       }
     }
 
-    // Sweeping specular studio glint rolling smoothly across the glossy 3D logo in Act 4
+    // Sweeping specular studio glint + luminous extruded side-wall glow igniting in Act 4
     const logoShineWeight = smootherstep(0.68, 0.88, p);
+    sharedSideGlowWeightUniform.value = smootherstep(0.58, 0.86, p);
     glintLight.position.set(
       Math.sin(elapsed * 0.9) * 3.6,
       Math.cos(elapsed * 0.68) * 2.2 + 0.5,
