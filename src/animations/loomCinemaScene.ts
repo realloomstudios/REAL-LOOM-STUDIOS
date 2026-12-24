@@ -163,7 +163,6 @@ const SIDE_FACES: readonly FaceConfig[] = [
 const INSTANCED_BLOCK_VERTEX = /* glsl */ `
   attribute float aIsTeal;
   attribute float aMuteSideY;
-  attribute float aIsFill;
 
   varying vec3 vLocalPos;
   varying vec3 vLocalNormal;
@@ -171,14 +170,12 @@ const INSTANCED_BLOCK_VERTEX = /* glsl */ `
   varying vec3 vWorldNormal;
   varying float vIsTeal;
   varying float vMuteSideY;
-  varying float vIsFill;
 
   void main() {
     vLocalPos = position;
     vLocalNormal = normal;
     vIsTeal = aIsTeal;
     vMuteSideY = aMuteSideY;
-    vIsFill = aIsFill;
 
     mat4 fullMat = modelMatrix * instanceMatrix;
     vec4 worldPos = fullMat * vec4(position, 1.0);
@@ -201,7 +198,6 @@ const INSTANCED_BLOCK_FRAGMENT = /* glsl */ `
   varying vec3 vWorldNormal;
   varying float vIsTeal;
   varying float vMuteSideY;
-  varying float vIsFill;
 
   void main() {
     vec3 n = normalize(vWorldNormal);
@@ -229,8 +225,6 @@ const INSTANCED_BLOCK_FRAGMENT = /* glsl */ `
 
     // Glossy piano-black (#131417) or rich jewel brand teal (#16ABA4) front/back face
     vec3 baseCol = mix(vec3(0.055, 0.058, 0.068), vec3(0.086, 0.671, 0.643), vIsTeal);
-    // Warm satin beige gap-filler blocks (flush-aligned between the bars)
-    baseCol = mix(baseCol, vec3(0.70, 0.655, 0.585), vIsFill);
 
     // Analytical studio key & subtle fill lighting
     vec3 keyDir = normalize(vec3(0.42, 0.56, 0.72));
@@ -266,9 +260,7 @@ const INSTANCED_BLOCK_FRAGMENT = /* glsl */ `
     // Subtle self-luminance on teal weave bars so brand teal stays vibrant
     vec3 tealEmissive = vec3(0.086, 0.671, 0.643) * 0.22 * vIsTeal;
 
-    float specWeight = mix(mix(0.85, 0.55, vIsTeal), 0.2, vIsFill);
-    vec3 finalCol =
-      lit + tealEmissive + softboxSpec * specWeight + glintCol * mix(1.0, 0.45, vIsFill) + clearcoatRim;
+    vec3 finalCol = lit + tealEmissive + softboxSpec * mix(0.85, 0.55, vIsTeal) + glintCol + clearcoatRim;
     gl_FragColor = vec4(finalCol, 1.0);
   }
 `;
@@ -277,17 +269,14 @@ const INSTANCED_BLOCK_FRAGMENT = /* glsl */ `
 const INSTANCED_REFL_VERTEX = /* glsl */ `
   attribute float aIsTeal;
   attribute float aOpacity;
-  attribute float aIsFill;
 
   varying float vWorldY;
   varying float vIsTeal;
   varying float vOpacity;
-  varying float vIsFill;
 
   void main() {
     vIsTeal = aIsTeal;
     vOpacity = aOpacity;
-    vIsFill = aIsFill;
     vec4 worldPos = modelMatrix * instanceMatrix * vec4(position, 1.0);
     vWorldY = worldPos.y;
     gl_Position = projectionMatrix * viewMatrix * worldPos;
@@ -300,14 +289,12 @@ const INSTANCED_REFL_FRAGMENT = /* glsl */ `
   varying float vWorldY;
   varying float vIsTeal;
   varying float vOpacity;
-  varying float vIsFill;
 
   void main() {
     float verticalFade = smoothstep(uFloorY - 2.3, uFloorY - 0.05, vWorldY);
     float alpha = verticalFade * verticalFade * vOpacity;
     if (alpha < 0.005) discard;
-    vec3 col = mix(vec3(0.045, 0.048, 0.058), vec3(0.086, 0.671, 0.643), vIsTeal);
-    col = mix(col, vec3(0.50, 0.47, 0.42), vIsFill);
+    vec3 col = mix(vec3(0.09, 0.095, 0.11), vec3(0.086, 0.671, 0.643), vIsTeal);
     gl_FragColor = vec4(col, alpha);
   }
 `;
@@ -890,67 +877,6 @@ function pairTilesToBars(
   return paired;
 }
 
-type GapRect = readonly [x: number, y: number, w: number, h: number];
-
-// Decomposes the empty space between the 24 logo bars (inside the logo's own bounds) into
-// a minimal set of axis-aligned rectangles so every gap can be filled flush & grid-aligned.
-function computeEmblemGapFillers(
-  bars: readonly EmblemBar[],
-  minX: number,
-  minY: number,
-  maxX: number,
-  maxY: number
-): GapRect[] {
-  const uniqSorted = (vals: number[], lo: number, hi: number): number[] =>
-    Array.from(new Set(vals))
-      .filter((v) => v >= lo && v <= hi)
-      .sort((a, b) => a - b);
-
-  const xs = uniqSorted([minX, maxX, ...bars.flatMap((b) => [b[0], b[0] + b[2]])], minX, maxX);
-  const ys = uniqSorted([minY, maxY, ...bars.flatMap((b) => [b[1], b[1] + b[3]])], minY, maxY);
-  const cols = xs.length - 1;
-  const rows = ys.length - 1;
-
-  const blocked: boolean[][] = [];
-  for (let j = 0; j < rows; j++) {
-    const row: boolean[] = [];
-    const cy = (ys[j] + ys[j + 1]) / 2;
-    for (let i = 0; i < cols; i++) {
-      const cx = (xs[i] + xs[i + 1]) / 2;
-      row.push(bars.some(([x, y, w, h]) => cx > x && cx < x + w && cy > y && cy < y + h));
-    }
-    blocked.push(row);
-  }
-
-  const rects: GapRect[] = [];
-  for (let j = 0; j < rows; j++) {
-    for (let i = 0; i < cols; i++) {
-      if (blocked[j][i]) continue;
-
-      let i1 = i;
-      while (i1 + 1 < cols && !blocked[j][i1 + 1]) i1++;
-
-      let j1 = j;
-      let canGrow = true;
-      while (canGrow && j1 + 1 < rows) {
-        for (let k = i; k <= i1; k++) {
-          if (blocked[j1 + 1][k]) {
-            canGrow = false;
-            break;
-          }
-        }
-        if (canGrow) j1++;
-      }
-
-      for (let jj = j; jj <= j1; jj++) {
-        for (let k = i; k <= i1; k++) blocked[jj][k] = true;
-      }
-      rects.push([xs[i], ys[j], xs[i1 + 1] - xs[i], ys[j1 + 1] - ys[j]]);
-    }
-  }
-  return rects;
-}
-
 function computeCubeTurnIndex(p: number): number {
   const step1 = smootherstep(0.13, 0.32, p);
   const step2 = smootherstep(0.39, 0.58, p);
@@ -1313,32 +1239,9 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   const sharedShineWeight = { value: prefersReducedMotion ? 1.0 : 0.0 };
   const sharedGlintPos = { value: new THREE.Vector3(2.5, 1.5, 3.2) };
 
-  // Flush, grid-aligned filler blocks closing every gap between the 24 bars (no outer frame)
-  const FILL_RECESS = 0.025; // tiny inset so each bar keeps a thin glowing outline
-  const FILL_DEPTH = 0.22 - FILL_RECESS;
-  const FILL_CENTER_Z = -0.11 + FILL_DEPTH / 2;
-  const gapFillers = computeEmblemGapFillers(EMBLEM_3D_BARS, 4, 4, 100, 96).map(
-    ([x, y, w, h]) => {
-      const cx = x + w / 2;
-      const cy = y + h / 2;
-      const dist = Math.hypot(cx - 52, cy - 50) / 66;
-      return {
-        localPos: new THREE.Vector3((cx - 50) * UNIT, -(cy - 50) * UNIT, FILL_CENTER_Z),
-        scale: new THREE.Vector3(w * UNIT, h * UNIT, FILL_DEPTH),
-        stagger: clamp01(dist) * 0.05,
-      };
-    }
-  );
-  const fillCount = gapFillers.length;
-  const totalInstances = pieceCount + fillCount;
-
-  const instancedIsTeal = new Float32Array(totalInstances);
-  const instancedMuteSideY = new Float32Array(totalInstances);
-  const instancedIsFill = new Float32Array(totalInstances);
-  const instancedReflOpacity = new Float32Array(totalInstances);
-  for (let f = 0; f < fillCount; f++) {
-    instancedIsFill[pieceCount + f] = 1.0;
-  }
+  const instancedIsTeal = new Float32Array(pieceCount);
+  const instancedMuteSideY = new Float32Array(pieceCount);
+  const instancedReflOpacity = new Float32Array(pieceCount);
 
   pairedPieces.forEach(({ bar, barIndex }, i) => {
     instancedIsTeal[i] = bar[5] ? 1.0 : 0.0;
@@ -1350,7 +1253,6 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   const logoBlockGeo = new THREE.BoxGeometry(1, 1, 1);
   logoBlockGeo.setAttribute('aIsTeal', new THREE.InstancedBufferAttribute(instancedIsTeal, 1));
   logoBlockGeo.setAttribute('aMuteSideY', new THREE.InstancedBufferAttribute(instancedMuteSideY, 1));
-  logoBlockGeo.setAttribute('aIsFill', new THREE.InstancedBufferAttribute(instancedIsFill, 1));
 
   const logoInstancedMat = new THREE.ShaderMaterial({
     uniforms: {
@@ -1363,7 +1265,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     fragmentShader: INSTANCED_BLOCK_FRAGMENT,
   });
 
-  const logoInstancedMesh = new THREE.InstancedMesh(logoBlockGeo, logoInstancedMat, totalInstances);
+  const logoInstancedMesh = new THREE.InstancedMesh(logoBlockGeo, logoInstancedMat, pieceCount);
   logoInstancedMesh.frustumCulled = false;
   logoInstancedMesh.visible = prefersReducedMotion;
   scene.add(logoInstancedMesh);
@@ -1371,7 +1273,6 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   // Build ONE InstancedMesh for ALL 24 reflected 3D logo blocks (1 draw call total!)
   const reflBlockGeo = new THREE.BoxGeometry(1, 1, 1);
   reflBlockGeo.setAttribute('aIsTeal', new THREE.InstancedBufferAttribute(instancedIsTeal, 1));
-  reflBlockGeo.setAttribute('aIsFill', new THREE.InstancedBufferAttribute(instancedIsFill, 1));
   const reflOpacityAttr = new THREE.InstancedBufferAttribute(instancedReflOpacity, 1);
   reflOpacityAttr.setUsage(THREE.DynamicDrawUsage);
   reflBlockGeo.setAttribute('aOpacity', reflOpacityAttr);
@@ -1387,10 +1288,9 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     depthWrite: false,
   });
 
-  const reflInstancedMesh = new THREE.InstancedMesh(reflBlockGeo, reflInstancedMat, totalInstances);
+  const reflInstancedMesh = new THREE.InstancedMesh(reflBlockGeo, reflInstancedMat, pieceCount);
   reflInstancedMesh.frustumCulled = false;
   reflInstancedMesh.visible = prefersReducedMotion;
-  reflInstancedMesh.renderOrder = 2;
   reflectionRoot.add(reflInstancedMesh);
 
   const quadrantGeos: Record<string, THREE.PlaneGeometry> = {
@@ -1583,9 +1483,6 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   const scaleA = new THREE.Vector3(tileSize, tileSize, tileThickness);
   const zeroScale = new THREE.Vector3(0, 0, 0);
   const instanceMatrix = new THREE.Matrix4();
-  const fillLocal = new THREE.Vector3();
-  const fillPos = new THREE.Vector3();
-  const fillScale = new THREE.Vector3();
 
   let elapsedAccum = 0;
 
@@ -1697,7 +1594,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
         logoInstancedMesh.setMatrixAt(i, instanceMatrix);
         reflInstancedMesh.setMatrixAt(i, instanceMatrix);
 
-        const targetReflOp = piece.isTeal ? 0.42 : 0.34;
+        const targetReflOp = piece.isTeal ? 0.34 : 0.24;
         if (Math.abs(instancedReflOpacity[i] - targetReflOp) > 0.002) {
           instancedReflOpacity[i] = targetReflOp;
           reflOpacityDirty = true;
@@ -1756,47 +1653,11 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
           piece.reflSkinMat.uniforms.uOpacityScale.value = skinAlpha;
         }
 
-        const nextReflOp = (1 - skinAlpha) * (piece.isTeal ? 0.42 : 0.34);
+        const nextReflOp = (1 - skinAlpha) * (piece.isTeal ? 0.34 : 0.24);
         if (Math.abs(instancedReflOpacity[i] - nextReflOp) > 0.002) {
           instancedReflOpacity[i] = nextReflOp;
           reflOpacityDirty = true;
         }
-      }
-    }
-
-    // Gap-filler blocks glide forward from behind and lock flush between the bars
-    for (let f = 0; f < fillCount; f++) {
-      const filler = gapFillers[f];
-      const idx = pieceCount + f;
-      const t = prefersReducedMotion
-        ? 1
-        : smootherstep(0.78 + filler.stagger, 0.9 + filler.stagger, p);
-
-      if (t <= 0.001) {
-        instanceMatrix.compose(logoOrigin, logoQuat, zeroScale);
-        logoInstancedMesh.setMatrixAt(idx, instanceMatrix);
-        reflInstancedMesh.setMatrixAt(idx, instanceMatrix);
-        if (instancedReflOpacity[idx] !== 0) {
-          instancedReflOpacity[idx] = 0;
-          reflOpacityDirty = true;
-        }
-        continue;
-      }
-
-      anyBlockVisible = true;
-      fillLocal.copy(filler.localPos);
-      fillLocal.z -= (1 - t) * 0.45;
-      fillPos.copy(fillLocal).applyQuaternion(logoQuat).add(logoOrigin);
-      const s = 0.9 + 0.1 * t;
-      fillScale.set(filler.scale.x * s, filler.scale.y * s, filler.scale.z);
-      instanceMatrix.compose(fillPos, logoQuat, fillScale);
-      logoInstancedMesh.setMatrixAt(idx, instanceMatrix);
-      reflInstancedMesh.setMatrixAt(idx, instanceMatrix);
-
-      const nextOp = 0.28 * t;
-      if (Math.abs(instancedReflOpacity[idx] - nextOp) > 0.002) {
-        instancedReflOpacity[idx] = nextOp;
-        reflOpacityDirty = true;
       }
     }
 
