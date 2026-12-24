@@ -1,6 +1,6 @@
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
-import { ScrollToPlugin } from 'gsap/ScrollToPlugin';
+import { acquireSmoothScroll, smoothScrollTo } from './smoothScroll';
 import type {
   NavSectionId,
   PortfolioAnimationCallbacks,
@@ -8,7 +8,7 @@ import type {
   SectionId,
 } from '../types/portfolio';
 
-gsap.registerPlugin(ScrollTrigger, ScrollToPlugin);
+gsap.registerPlugin(ScrollTrigger);
 
 interface FloatConfig {
   readonly y: number;
@@ -40,22 +40,17 @@ export function initPortfolioAnimations(
 
   const floatTweens: gsap.core.Tween[] = [];
   const cleanupListeners: Array<() => void> = [];
-  let projectSync: (() => void) | null = null;
-  let activeTrip: gsap.core.Tween | null = null;
-  let clearInterrupt: (() => void) | null = null;
+  const releaseSmoothScroll = acquireSmoothScroll();
+  let floatResetTimer: number | null = null;
 
   const setFloatSpeed = (scale: number): void => {
     floatTweens.forEach((tween) => tween.timeScale(scale));
   };
 
   const cancelTrip = (): void => {
-    if (activeTrip) {
-      activeTrip.kill();
-      activeTrip = null;
-    }
-    if (clearInterrupt) {
-      clearInterrupt();
-      clearInterrupt = null;
+    if (floatResetTimer !== null) {
+      window.clearTimeout(floatResetTimer);
+      floatResetTimer = null;
     }
     setFloatSpeed(1);
   };
@@ -272,11 +267,11 @@ export function initPortfolioAnimations(
           .to(copy2, { opacity: 1, y: 0, duration: 0.22 }, 0.78);
 
         let lastStep = 0;
-        const st = ScrollTrigger.create({
+        ScrollTrigger.create({
           trigger: stage,
           start: 'top 72px',
           end: 'bottom bottom',
-          scrub: 0.85,
+          scrub: 0.45,
           animation: tl,
           onUpdate: (self) => {
             const idx = self.progress < 0.34 ? 0 : self.progress < 0.72 ? 1 : 2;
@@ -286,10 +281,6 @@ export function initPortfolioAnimations(
             }
           },
         });
-
-        projectSync = () => {
-          tl.progress(st.progress);
-        };
       }
     } else if (!reducedMotion) {
       gsap.utils.toArray<HTMLElement>('[data-stacked-card]').forEach((card) => {
@@ -305,7 +296,7 @@ export function initPortfolioAnimations(
               trigger: card,
               start: 'top 90%',
               end: 'top 55%',
-              scrub: 0.6,
+              scrub: 0.45,
             },
           }
         );
@@ -342,7 +333,7 @@ export function initPortfolioAnimations(
     }
   }, root);
 
-  // 4. Accelerated navigation (2.5x float speed, wheel/touch cancel, focus restore)
+  // 4. Unified Lenis smooth navigation (2.5x float speed during travel, focus restore)
   const navigateTo = (id: SectionId): void => {
     const target = document.getElementById(id);
     if (!target) return;
@@ -364,29 +355,14 @@ export function initPortfolioAnimations(
     }
 
     const dist = Math.abs(targetY - window.scrollY);
-    const duration = Math.min(1.0, Math.max(0.6, dist / 2400));
+    const duration = Math.min(1.2, Math.max(0.65, dist / 2100));
     setFloatSpeed(2.5);
+    floatResetTimer = window.setTimeout(() => setFloatSpeed(1), Math.round(duration * 1000) + 120);
 
-    const interrupt = (): void => cancelTrip();
-    window.addEventListener('wheel', interrupt, { passive: true, once: true });
-    window.addEventListener('touchstart', interrupt, { passive: true, once: true });
-    clearInterrupt = () => {
-      window.removeEventListener('wheel', interrupt);
-      window.removeEventListener('touchstart', interrupt);
-    };
-
-    activeTrip = gsap.to(window, {
+    smoothScrollTo(targetY, {
       duration,
-      ease: 'power3.inOut',
-      scrollTo: { y: targetY, autoKill: false },
-      onUpdate: () => {
-        ScrollTrigger.update();
-        projectSync?.();
-      },
       onComplete: () => {
         cancelTrip();
-        ScrollTrigger.update();
-        projectSync?.();
         history.replaceState(null, '', `#${id}`);
         heading?.focus({ preventScroll: true });
       },
@@ -406,33 +382,7 @@ export function initPortfolioAnimations(
     const scrollable = Math.max(0, stage.offsetHeight - window.innerHeight + navH);
     const targetY = Math.round(stageTop + scrollable * stop);
 
-    if (reducedMotion) {
-      window.scrollTo({ top: targetY, behavior: 'auto' });
-      return;
-    }
-
-    const interrupt = (): void => cancelTrip();
-    window.addEventListener('wheel', interrupt, { passive: true, once: true });
-    window.addEventListener('touchstart', interrupt, { passive: true, once: true });
-    clearInterrupt = () => {
-      window.removeEventListener('wheel', interrupt);
-      window.removeEventListener('touchstart', interrupt);
-    };
-
-    activeTrip = gsap.to(window, {
-      duration: 0.9,
-      ease: 'power3.inOut',
-      scrollTo: { y: targetY, autoKill: false },
-      onUpdate: () => {
-        ScrollTrigger.update();
-        projectSync?.();
-      },
-      onComplete: () => {
-        cancelTrip();
-        ScrollTrigger.update();
-        projectSync?.();
-      },
-    });
+    smoothScrollTo(targetY, { duration: 1.0 });
   };
 
   // 5. IntersectionObserver for active navigation highlight
@@ -461,6 +411,7 @@ export function initPortfolioAnimations(
       observer.disconnect();
       cleanupListeners.forEach((cleanup) => cleanup());
       ctx.revert();
+      releaseSmoothScroll();
     },
   };
 }

@@ -1,9 +1,6 @@
 import * as THREE from 'three';
 import gsap from 'gsap';
-import { ScrollTrigger } from 'gsap/ScrollTrigger';
-import { ScrollToPlugin } from 'gsap/ScrollToPlugin';
-
-gsap.registerPlugin(ScrollTrigger, ScrollToPlugin);
+import { acquireSmoothScroll, smoothScrollTo } from './smoothScroll';
 
 export interface LoomCinemaElements {
   readonly section: HTMLElement;
@@ -71,6 +68,7 @@ interface MorphPiece {
   readonly skinMesh: THREE.Mesh;
   readonly skinMat: THREE.ShaderMaterial;
   readonly reflRoot: THREE.Group;
+  readonly reflBodyMesh: THREE.Mesh;
   readonly reflBodyMat: THREE.ShaderMaterial;
   readonly reflSkinMesh: THREE.Mesh;
   readonly reflSkinMat: THREE.ShaderMaterial;
@@ -808,10 +806,32 @@ function pairTilesToBars(
   return paired;
 }
 
-// Quintic C2 dwell-and-turn across Acts 1 (0°) -> Act 2 (-90°) -> Act 3 (-180°)
+// Merged 2-group BoxGeometry helpers (reduces 6 draw calls/block -> 2 draw calls/block!)
+function createMergedUnitBox(variant: 'standard' | 'topStem' | 'bottomStem'): THREE.BoxGeometry {
+  const geo = new THREE.BoxGeometry(1, 1, 1);
+  geo.clearGroups();
+  if (variant === 'standard') {
+    // Material 0: all 4 extruded side walls (+X,-X,+Y,-Y), Material 1: front & back (+Z,-Z)
+    geo.addGroup(0, 24, 0);
+    geo.addGroup(24, 12, 1);
+  } else if (variant === 'bottomStem') {
+    // Material 0: +X,-X,+Y (glowing outer walls), Material 1: hidden -Y joint + front/back (+Z,-Z)
+    geo.addGroup(0, 18, 0);
+    geo.addGroup(18, 18, 1);
+  } else {
+    // topStem: +X,-X and -Y glow (mat 0); hidden +Y joint and +Z,-Z use glossy black (mat 1)
+    geo.addGroup(0, 12, 0);
+    geo.addGroup(18, 6, 0);
+    geo.addGroup(12, 6, 1);
+    geo.addGroup(24, 12, 1);
+  }
+  return geo;
+}
+
+// Quintic C2 dwell-and-turn across Acts 1 (0°) -> Act 2 (-90°) -> Act 3 (-180°) with wide silky turn curves
 function computeCubeTurnIndex(p: number): number {
-  const step1 = smootherstep(0.16, 0.31, p);
-  const step2 = smootherstep(0.41, 0.56, p);
+  const step1 = smootherstep(0.13, 0.32, p);
+  const step2 = smootherstep(0.39, 0.58, p);
   return step1 + step2;
 }
 
@@ -896,57 +916,10 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     { el: beatEls[3], start: 0.74, peakIn: 0.85, peakOut: 1.02, end: 1.08, lastAlpha: -1, lastY: 999, lastInteractive: null, lastHidden: null },
   ];
 
+  const releaseSmoothScroll = acquireSmoothScroll();
   let lastNotifiedBeat = prefersReducedMotion ? 3 : 0;
   let lastSkipAlpha = -1;
   let lastSkipInteractive: boolean | null = null;
-
-  let activeScrollTween: gsap.core.Tween | null = null;
-  let clearScrollInterrupt: (() => void) | null = null;
-
-  const cancelSmoothScroll = (): void => {
-    if (activeScrollTween) {
-      activeScrollTween.kill();
-      activeScrollTween = null;
-    }
-    if (clearScrollInterrupt) {
-      clearScrollInterrupt();
-      clearScrollInterrupt = null;
-    }
-  };
-
-  const smoothScrollToY = (targetY: number, onDone?: () => void): void => {
-    cancelSmoothScroll();
-    if (prefersReducedMotion) {
-      window.scrollTo({ top: targetY, behavior: 'auto' });
-      onDone?.();
-      return;
-    }
-
-    const dist = Math.abs(targetY - window.scrollY);
-    const duration = Math.min(1.15, Math.max(0.55, dist / 1800));
-
-    const interrupt = (): void => cancelSmoothScroll();
-    window.addEventListener('wheel', interrupt, { passive: true, once: true });
-    window.addEventListener('touchstart', interrupt, { passive: true, once: true });
-    clearScrollInterrupt = () => {
-      window.removeEventListener('wheel', interrupt);
-      window.removeEventListener('touchstart', interrupt);
-    };
-
-    activeScrollTween = gsap.to(window, {
-      duration,
-      ease: 'power3.inOut',
-      scrollTo: { y: targetY, autoKill: false },
-      onUpdate: () => {
-        ScrollTrigger.update();
-      },
-      onComplete: () => {
-        cancelSmoothScroll();
-        ScrollTrigger.update();
-        onDone?.();
-      },
-    });
-  };
 
   const goToBeat = (beatIndex: number): void => {
     const stop = BEAT_SCROLL_STOPS[beatIndex];
@@ -954,7 +927,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     const navH = getNavHeight();
     const sectionTop = section.getBoundingClientRect().top + window.scrollY - navH;
     const scrollable = Math.max(0, section.offsetHeight - window.innerHeight + navH);
-    smoothScrollToY(Math.round(sectionTop + scrollable * stop));
+    smoothScrollTo(Math.round(sectionTop + scrollable * stop), { duration: 1.15 });
   };
 
   const scrollToHero = (): void => {
@@ -965,8 +938,11 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
       0,
       Math.round(heroEl.getBoundingClientRect().top + window.scrollY - navH)
     );
-    smoothScrollToY(targetY, () => {
-      heroEl.querySelector<HTMLElement>('h1, h2')?.focus({ preventScroll: true });
+    smoothScrollTo(targetY, {
+      duration: 1.1,
+      onComplete: () => {
+        heroEl.querySelector<HTMLElement>('h1, h2')?.focus({ preventScroll: true });
+      },
     });
   };
 
@@ -1044,7 +1020,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     });
   } catch {
     updateBeatsUI(prefersReducedMotion ? 0.96 : 0);
-    return { goToBeat, scrollToHero, destroy: () => cancelSmoothScroll() };
+    return { goToBeat, scrollToHero, destroy: () => releaseSmoothScroll() };
   }
 
   const getStageSize = (): { width: number; height: number } => ({
@@ -1216,7 +1192,10 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   reflSeamGroup.add(new THREE.LineSegments(seamEdgesGeo, reflEdgeMat));
   reflectionRoot.add(reflSeamGroup);
 
-  const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+  const unitBoxStandardGeo = createMergedUnitBox('standard');
+  const unitBoxTopStemGeo = createMergedUnitBox('topStem');
+  const unitBoxBottomStemGeo = createMergedUnitBox('bottomStem');
+  const unitBoxSingleGeo = new THREE.BoxGeometry(1, 1, 1);
   const quadrantGeos: Record<string, THREE.PlaneGeometry> = {
     '0-0': createQuadrantPlaneGeometry(0, 0),
     '1-0': createQuadrantPlaneGeometry(1, 0),
@@ -1273,24 +1252,9 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     fragmentShader: SIDE_GLOW_FRAGMENT_SHADER,
   });
 
-  // BoxGeometry material order: [+X, -X, +Y, -Y, +Z (front), -Z (back)]
-  const charcoalBlockMats: THREE.Material[] = [
-    matCharcoalSideGlow,
-    matCharcoalSideGlow,
-    matCharcoalSideGlow,
-    matCharcoalSideGlow,
-    matCharcoal3D,
-    matCharcoal3D,
-  ];
-
-  const tealBlockMats: THREE.Material[] = [
-    matTealSideGlow,
-    matTealSideGlow,
-    matTealSideGlow,
-    matTealSideGlow,
-    matTeal3D,
-    matTeal3D,
-  ];
+  // 2-material pairs matching createMergedUnitBox groups: [0: glowing sides, 1: glossy clearcoat front/back]
+  const charcoalBlockMats: THREE.Material[] = [matCharcoalSideGlow, matCharcoal3D];
+  const tealBlockMats: THREE.Material[] = [matTealSideGlow, matTeal3D];
 
   const tileSlots = buildCubeTileSlots(cubeSize, tileThickness);
   const pairedPieces = pairTilesToBars(tileSlots, EMBLEM_3D_BARS, UNIT);
@@ -1301,18 +1265,15 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     const faceTex = orderedFaces[tile.faceIndex].texture;
     const quadGeo = quadrantGeos[`${tile.col}-${tile.row}`];
 
-    // Keep interior touching faces of the 4 split L-stems non-glowing so L-corners show zero seam
-    let blockMats: THREE.Material[] = isTeal ? tealBlockMats : charcoalBlockMats;
-    if (barIndex === 1 || barIndex === 14) {
-      blockMats = [...charcoalBlockMats];
-      blockMats[2] = matCharcoal3D; // hidden +Y face touching top L-cap
-    } else if (barIndex === 3 || barIndex === 16) {
-      blockMats = [...charcoalBlockMats];
-      blockMats[3] = matCharcoal3D; // hidden -Y face touching bottom L-cap
-    }
+    const bodyGeo =
+      barIndex === 1 || barIndex === 14
+        ? unitBoxTopStemGeo
+        : barIndex === 3 || barIndex === 16
+          ? unitBoxBottomStemGeo
+          : unitBoxStandardGeo;
 
     const root = new THREE.Group();
-    const bodyMesh = new THREE.Mesh(unitBoxGeo, blockMats);
+    const bodyMesh = new THREE.Mesh(bodyGeo, isTeal ? tealBlockMats : charcoalBlockMats);
 
     const skinMat = new THREE.ShaderMaterial({
       uniforms: {
@@ -1345,7 +1306,8 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
       transparent: true,
       depthWrite: false,
     });
-    const reflBodyMesh = new THREE.Mesh(unitBoxGeo, reflBodyMat);
+    const reflBodyMesh = new THREE.Mesh(unitBoxSingleGeo, reflBodyMat);
+    reflBodyMesh.visible = false;
 
     const reflSkinMat = new THREE.ShaderMaterial({
       uniforms: {
@@ -1371,11 +1333,15 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     );
     const logoScale = new THREE.Vector3(w * UNIT, h * UNIT, depth);
 
+    // Choreographed diagonal wave stagger (top-left -> bottom-right) for fluid Cinema4D ribbon peel
+    const waveCoord = (-tile.localPos.y * 0.62 + tile.localPos.x * 0.38) / cubeSize + 0.5;
+    const waveStagger = clamp01(waveCoord) * 0.085 + (isTeal ? 0.015 : 0);
+
     const angle = (idx / pairedPieces.length) * Math.PI * 2;
     const tumbleAxis = new THREE.Vector3(
-      Math.cos(angle) * 0.7,
-      Math.sin(angle * 1.3),
-      Math.sin(angle) * 0.45
+      Math.cos(angle) * 0.55,
+      Math.sin(angle * 1.2) * 0.85,
+      Math.sin(angle) * 0.35
     ).normalize();
 
     return {
@@ -1384,6 +1350,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
       skinMesh,
       skinMat,
       reflRoot,
+      reflBodyMesh,
       reflBodyMat,
       reflSkinMesh,
       reflSkinMat,
@@ -1391,8 +1358,8 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
       logoLocalPos,
       logoScale,
       isTeal,
-      stagger: (idx % 6) * 0.016 + (isTeal ? 0.02 : 0),
-      explodeDist: 0.78 + (idx % 5) * 0.14,
+      stagger: waveStagger,
+      explodeDist: 0.68 + (idx % 4) * 0.1,
       tumbleAxis,
       tumbleSign: idx % 2 === 0 ? 1 : -1,
     };
@@ -1460,30 +1427,24 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     });
   }
 
-  // 4. Liquid Frame-Rate-Independent Scroll Inertia & Pointer Damping
-  let targetProgress = prefersReducedMotion ? 0.96 : 0;
-  let midProgress = targetProgress;
-  let smoothProgress = targetProgress;
+  // 4. Unified Single-Ticker Lockstep Sync with Lenis (ZERO phase jitter!)
+  let smoothProgress = prefersReducedMotion ? 0.96 : 0;
   let pointerX = 0;
   let pointerY = 0;
   let smoothPtrX = 0;
   let smoothPtrY = 0;
   let isSectionVisible = true;
-  let rafId = 0;
   let destroyed = false;
+  let cachedNavH = getNavHeight();
 
-  let scrollTrigger: ScrollTrigger | null = null;
+  const computeScrollProgress = (): number => {
+    const rect = section.getBoundingClientRect();
+    const scrollable = Math.max(1, section.offsetHeight - window.innerHeight + cachedNavH);
+    return clamp01((cachedNavH - rect.top) / scrollable);
+  };
+
   if (!prefersReducedMotion) {
-    scrollTrigger = ScrollTrigger.create({
-      trigger: section,
-      start: () => `top ${getNavHeight()}px`,
-      end: 'bottom bottom',
-      scrub: true,
-      onUpdate: (self) => {
-        targetProgress = self.progress;
-      },
-    });
-    ScrollTrigger.refresh();
+    smoothProgress = computeScrollProgress();
   }
 
   const visObserver = new IntersectionObserver(
@@ -1520,37 +1481,37 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   const tumbleQuat = new THREE.Quaternion();
   const scaleA = new THREE.Vector3(tileSize, tileSize, tileThickness);
 
-  let startTimestamp = 0;
-  let prevTimestamp = 0;
+  let elapsedAccum = 0;
 
   const renderFrame = (elapsed: number, dt: number): void => {
     if (!renderer) return;
 
     if (prefersReducedMotion) {
-      smoothProgress = targetProgress;
+      smoothProgress = 0.96;
       smoothPtrX = 0;
       smoothPtrY = 0;
     } else {
-      // Two-stage C2 exponential smoothing: eliminates notched mouse-wheel jumpiness completely!
-      midProgress = damp(midProgress, targetProgress, 10.5, dt);
-      smoothProgress = damp(smoothProgress, midProgress, 7.2, dt);
-      smoothPtrX = damp(smoothPtrX, pointerX, 4.8, dt);
-      smoothPtrY = damp(smoothPtrY, pointerY, 4.8, dt);
+      // Read Lenis-smoothed DOM position on the exact same vsync tick + crisp liquid polish
+      const targetProgress = computeScrollProgress();
+      smoothProgress = damp(smoothProgress, targetProgress, 13.5, dt);
+      smoothPtrX = damp(smoothPtrX, pointerX, 5.2, dt);
+      smoothPtrY = damp(smoothPtrY, pointerY, 5.2, dt);
     }
 
     const p = smoothProgress;
     sharedSkinTimeUniform.value = elapsed;
 
-    // Weightless cube float & quintic 90° turns
-    const floatY = prefersReducedMotion ? 0 : Math.sin(elapsed * 1.05) * 0.085;
+    // Weightless cube float & quintic 90° turns with subtle alive continuous drift
+    const floatY = prefersReducedMotion ? 0 : Math.sin(elapsed * 0.95) * 0.075;
     cubeOrigin.set(0, 0.28 + floatY, 0);
 
     const turnIndex = computeCubeTurnIndex(p);
-    const preBreakTwist = smootherstep(0.62, 0.76, p) * 0.24;
+    const gentleDrift = p * 0.08;
+    const preBreakTwist = smootherstep(0.62, 0.76, p) * 0.18;
     const baseTiltX =
-      0.27 + (prefersReducedMotion ? 0 : Math.sin(elapsed * 0.62) * 0.022) + smoothPtrY * 0.1;
-    const baseTiltZ = prefersReducedMotion ? 0 : Math.cos(elapsed * 0.58) * 0.018;
-    const spinYaw = -turnIndex * (Math.PI / 2) - 0.26 - preBreakTwist + smoothPtrX * 0.15;
+      0.27 + (prefersReducedMotion ? 0 : Math.sin(elapsed * 0.58) * 0.02) + smoothPtrY * 0.095;
+    const baseTiltZ = prefersReducedMotion ? 0 : Math.cos(elapsed * 0.54) * 0.015;
+    const spinYaw = -turnIndex * (Math.PI / 2) - 0.24 - gentleDrift - preBreakTwist + smoothPtrX * 0.14;
 
     tiltQuat.setFromEuler(eulerScratch.set(baseTiltX, 0, baseTiltZ));
     spinQuat.setFromEuler(eulerScratch.set(0, spinYaw, 0));
@@ -1559,9 +1520,9 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     // Logo pose (Act 4)
     logoOrigin.set(0, 0.22 + floatY * 0.7, 0);
     const logoRotY =
-      (prefersReducedMotion ? -0.14 : Math.sin(elapsed * 0.5) * 0.13 - 0.1) + smoothPtrX * 0.16;
+      (prefersReducedMotion ? -0.14 : Math.sin(elapsed * 0.48) * 0.12 - 0.1) + smoothPtrX * 0.15;
     const logoRotX =
-      (prefersReducedMotion ? 0.05 : Math.cos(elapsed * 0.42) * 0.04 + 0.04) + smoothPtrY * 0.09;
+      (prefersReducedMotion ? 0.05 : Math.cos(elapsed * 0.4) * 0.035 + 0.04) + smoothPtrY * 0.085;
     logoQuat.setFromEuler(eulerScratch.set(logoRotX, logoRotY, 0));
 
     // Glowing seams flare smoothly as the fracture starts, then dissolve
@@ -1571,7 +1532,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     cubeSeamGroup.visible = showSeams;
     reflSeamGroup.visible = showSeams;
     if (showSeams) {
-      const seamBurstScale = 1 + (1 - seamFade) * 0.14;
+      const seamBurstScale = 1 + (1 - seamFade) * 0.12;
       cubeSeamGroup.position.copy(cubeOrigin);
       cubeSeamGroup.quaternion.copy(cubeQuat);
       cubeSeamGroup.scale.setScalar(seamBurstScale);
@@ -1581,12 +1542,12 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
       reflSeamGroup.scale.setScalar(seamBurstScale);
 
       primaryEdgeMat.opacity =
-        Math.min(1, 0.78 + Math.sin(elapsed * 1.5) * 0.1 + seamFlare * 0.4) * seamFade;
+        Math.min(1, 0.78 + Math.sin(elapsed * 1.4) * 0.1 + seamFlare * 0.4) * seamFade;
       outerEdgeMat.opacity = (0.34 + seamFlare * 0.45) * seamFade;
       reflEdgeMat.opacity = 0.2 * seamFade;
     }
 
-    // Update all 24 unified cube-shard -> logo-bar pieces along lush quintic Bezier trajectories
+    // Update all 24 unified cube-shard -> logo-bar pieces along choreographed wave Bezier curves
     for (let i = 0; i < pieces.length; i++) {
       const piece = pieces[i];
 
@@ -1594,8 +1555,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
       quatA.copy(cubeQuat).multiply(piece.tile.localQuat);
       posB.copy(piece.logoLocalPos).applyQuaternion(logoQuat).add(logoOrigin);
 
-      // Wide, velvety fracture runway (0.64 -> 0.93)
-      const m = smootherstep(0.64 + piece.stagger, 0.85 + piece.stagger * 0.9, p);
+      const m = smootherstep(0.63 + piece.stagger, 0.85 + piece.stagger * 0.9, p);
 
       if (m <= 0.0001) {
         piece.root.position.copy(posA);
@@ -1610,9 +1570,9 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
         piece.reflRoot.position.copy(posA);
         piece.reflRoot.quaternion.copy(quatA);
         piece.reflRoot.scale.copy(scaleA);
+        piece.reflBodyMesh.visible = false;
         piece.reflSkinMesh.visible = true;
         piece.reflSkinMat.uniforms.uOpacityScale.value = 1;
-        piece.reflBodyMat.uniforms.uOpacity.value = 0;
       } else if (m >= 0.9999) {
         piece.root.position.copy(posB);
         piece.root.quaternion.copy(logoQuat);
@@ -1624,20 +1584,21 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
         piece.reflRoot.position.copy(posB);
         piece.reflRoot.quaternion.copy(logoQuat);
         piece.reflRoot.scale.copy(piece.logoScale);
+        piece.reflBodyMesh.visible = true;
         piece.reflSkinMesh.visible = false;
         piece.reflBodyMat.uniforms.uOpacity.value = piece.isTeal ? 0.32 : 0.24;
       } else {
         piece.bodyMesh.visible = true;
+        piece.reflBodyMesh.visible = true;
         const seamRelax = 1.002 - 0.002 * smootherstep(0.0, 0.08, m);
         piece.skinMesh.scale.setScalar(seamRelax);
 
         worldNormal.copy(piece.tile.faceNormal).applyQuaternion(cubeQuat);
         posMid
           .copy(posA)
-          .lerp(posB, 0.44)
+          .lerp(posB, 0.46)
           .addScaledVector(worldNormal, piece.explodeDist);
 
-        // Quadratic Bezier arc with quintic m parameter for liquid acceleration & landing
         const inv = 1 - m;
         piece.root.position
           .set(0, 0, 0)
@@ -1645,16 +1606,16 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
           .addScaledVector(posMid, 2 * inv * m)
           .addScaledVector(posB, m * m);
 
-        quatMid.copy(quatA).slerp(logoQuat, smootherstep(0.1, 0.94, m));
+        quatMid.copy(quatA).slerp(logoQuat, smootherstep(0.08, 0.94, m));
         const flipEnv = Math.sin(m * Math.PI);
-        const flipAngle = flipEnv * flipEnv * 1.45 * piece.tumbleSign;
+        const flipAngle = flipEnv * flipEnv * 0.68 * piece.tumbleSign;
         tumbleQuat.setFromAxisAngle(piece.tumbleAxis, flipAngle);
         piece.root.quaternion.copy(quatMid).multiply(tumbleQuat);
 
         const shapeT = smootherstep(0.14, 0.92, m);
         piece.root.scale.lerpVectors(scaleA, piece.logoScale, shapeT);
 
-        const skinAlpha = 1 - smootherstep(0.16, 0.56, m);
+        const skinAlpha = 1 - smootherstep(0.16, 0.54, m);
         piece.skinMesh.visible = skinAlpha > 0.005;
         piece.skinMat.uniforms.uOpacity.value = skinAlpha;
 
@@ -1671,18 +1632,23 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     // Sweeping specular studio glint + luminous extruded side-wall glow + gallery spotlight backdrop in Act 4
     const logoShineWeight = smootherstep(0.68, 0.88, p);
     sharedSideGlowWeightUniform.value = smootherstep(0.58, 0.86, p);
-    emblemBacklightMat.opacity = logoShineWeight;
-    emblemBacklight.position.set(0, 0.22 + floatY * 0.5, -0.95);
+    emblemBacklight.visible = logoShineWeight > 0.005;
+    if (emblemBacklight.visible) {
+      emblemBacklightMat.opacity = logoShineWeight;
+      emblemBacklight.position.set(0, 0.22 + floatY * 0.5, -0.95);
+    }
     glintLight.position.set(
-      Math.sin(elapsed * 0.9) * 3.6,
-      Math.cos(elapsed * 0.68) * 2.2 + 0.5,
+      Math.sin(elapsed * 0.85) * 3.6,
+      Math.cos(elapsed * 0.62) * 2.2 + 0.5,
       3.2
     );
     glintLight.intensity = 22 * logoShineWeight;
 
-    beigeRimLight.position.y = -1.0 + Math.cos(elapsed * 0.55) * 0.9;
+    beigeRimLight.position.y = -1.0 + Math.cos(elapsed * 0.52) * 0.9;
     waveUniforms.uTime.value = elapsed;
-    waveUniforms.uOpacityScale.value = 1 - smootherstep(0.72, 0.92, p) * 0.72;
+    const waveAlpha = 1 - smootherstep(0.72, 0.92, p) * 0.72;
+    waveUniforms.uOpacityScale.value = waveAlpha;
+    wavePoints.visible = waveAlpha > 0.01;
 
     updateBeatsUI(p);
     renderer.render(scene, camera);
@@ -1690,6 +1656,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
 
   const handleResize = (): void => {
     if (!renderer || destroyed) return;
+    cachedNavH = getNavHeight();
     const { width, height } = getStageSize();
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
@@ -1702,23 +1669,19 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
   const resizeObserver = new ResizeObserver(handleResize);
   resizeObserver.observe(stage);
 
-  const animate = (now: number): void => {
-    if (destroyed) return;
-    rafId = requestAnimationFrame(animate);
-    if (!startTimestamp) {
-      startTimestamp = now;
-      prevTimestamp = now;
-    }
-    const dt = Math.min(0.05, Math.max(0.001, (now - prevTimestamp) / 1000));
-    prevTimestamp = now;
-    if (!isSectionVisible) return;
-    renderFrame((now - startTimestamp) / 1000, dt);
+  // Run directly on GSAP's shared vsync ticker right AFTER Lenis updates scroll (zero phase jitter!)
+  const onTicker = (_time: number, deltaTimeMs: number): void => {
+    if (destroyed || !isSectionVisible) return;
+    const dt = Math.min(0.05, Math.max(0.001, deltaTimeMs / 1000));
+    elapsedAccum += dt;
+    renderFrame(elapsedAccum, dt);
   };
 
   if (prefersReducedMotion) {
     renderFrame(0, 0.016);
   } else {
-    rafId = requestAnimationFrame(animate);
+    renderFrame(0, 0.016);
+    gsap.ticker.add(onTicker);
   }
 
   return {
@@ -1726,9 +1689,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
     scrollToHero,
     destroy: () => {
       destroyed = true;
-      cancelSmoothScroll();
-      if (rafId) cancelAnimationFrame(rafId);
-      scrollTrigger?.kill();
+      gsap.ticker.remove(onTicker);
       visObserver.disconnect();
       resizeObserver.disconnect();
       window.removeEventListener('pointermove', onPointerMove);
@@ -1736,6 +1697,7 @@ export function initLoomCinema(elements: LoomCinemaElements): LoomCinemaControll
       studioEnvRT.dispose();
       disposeObjectResources(scene);
       renderer?.dispose();
+      releaseSmoothScroll();
     },
   };
 }
